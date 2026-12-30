@@ -29,7 +29,9 @@ jobs:
         run: |
           if ("${{ matrix.threads }}" -eq "old") {
             gh release download v1.0.0 -R coldxyz1/dusty -p "*.exe" -O old.exe
-            $exe = "old.exe"
-          } else { $exe = "dusty.exe"; $env:DUSTY_THREADS = "${{ matrix.threads }}" }
+            $exe = "$pwd\old.exe"
+          } else { $exe = "$pwd\dusty.exe"; $env:DUSTY_THREADS = "${{ matrix.threads }}" }
           function run { (Measure-Command { Start-Process $exe -ArgumentList '--report', 'o.tsv', '--in', 'C:\' -Wait }).TotalSeconds }
-          "RESULT ${{ matrix.threads }} cold {0:n1} warm {1:n2} {2:n2} rows $((Get-Content o.tsv).Count)" -f (run), (run), (run)
+          $a = run; $b = run; $c = run
+          $rows = (Get-Content o.tsv).Count
+          "RESULT ${{ matrix.threads }} cold {0:n1} warm {1:n2} {2:n2} rows {3}" -f $a, $b, $c, $rows
