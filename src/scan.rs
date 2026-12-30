@@ -269,6 +269,10 @@ fn size_on_disk(meta: &Metadata) -> u64 {
 /// programs are listed through their uninstallers instead.
 fn is_off_limits(dir: &Path) -> bool {
     let name = file_name(dir).to_lowercase();
+    // Folders like `.git` and `.rustup` hold a tool's own data.
+    if name.starts_with('.') {
+        return true;
+    }
     if matches!(name.as_str(), "$recycle.bin" | "system volume information" | "appdata" | "xboxgames" | "windowsapps") {
         return true;
     }
