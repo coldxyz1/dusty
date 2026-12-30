@@ -49,11 +49,9 @@ pub fn start(roots: Vec<PathBuf>, wake: impl Fn() + Send + Sync + 'static) -> Sc
     Scan { progress, events }
 }
 
-/// Reading folders is mostly waiting for the drive, and drives answer many questions at once.
+/// A few more than there are cores, because reading folders is partly waiting. More than this made no
+/// difference when measured, with or without the drive's cache.
 fn threads() -> usize {
-    if let Some(n) = std::env::var("DUSTY_THREADS").ok().and_then(|n| n.parse().ok()) {
-        return n;
-    }
     std::thread::available_parallelism().map_or(4, |n| n.get()).max(4) * 3 / 2
 }
 

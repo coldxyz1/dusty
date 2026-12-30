@@ -10,7 +10,7 @@ pub const GB: u64 = 1024 * MB;
 /// Nothing smaller than this is worth listing.
 pub const MIN_SIZE: u64 = 100 * MB;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Game,
     App,
@@ -38,7 +38,7 @@ impl Kind {
 
 /// Where a "last used" date comes from. The app always shows this, because the
 /// sources are not equally trustworthy.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Evidence {
     /// Steam's own play history.
     Steam,

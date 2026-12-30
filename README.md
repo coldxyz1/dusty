@@ -47,6 +47,8 @@ Dusty also leaves out loose parts of programs, such as `.dll` files, and folders
 
 It doesn't look inside AppData except for the caches in Quick clean. It needs no administrator rights and never connects to the internet.
 
+The results of your last scan are kept on your computer, in `%LOCALAPPDATA%\Dusty`, so that the app can open with them. Delete that folder and it forgets them.
+
 ## If you prefer less movement
 
 Turn off **Animation effects** in Windows (Settings, Accessibility, Visual effects) and Dusty keeps still too.

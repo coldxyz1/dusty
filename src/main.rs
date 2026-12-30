@@ -11,6 +11,7 @@ mod filter;
 mod folder;
 mod guard;
 mod i18n;
+mod memory;
 mod model;
 mod platform;
 mod remove;

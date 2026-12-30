@@ -209,6 +209,19 @@ impl Dusty {
 
     fn story(&self, count: usize) -> (String, String) {
         let l = self.settings.lang;
+        if let Some(when) = self.from {
+            let ago = lower_first(&l.ago((self.now - when) as f32 / 86_400.0));
+            let first = l.t("gathering dust", "porosodik").to_string();
+            let Some(scan) = &self.scan else {
+                return (first, format!("{}, {ago}", l.things(count)));
+            };
+            let n = l.count(scan.progress.files.load(Relaxed));
+            let second = match l {
+                Lang::En => format!("Last looked {ago}. Checking what changed, {n} files so far"),
+                Lang::Hu => format!("Legutóbb nézve: {ago}. Frissítem, eddig {n} fájl"),
+            };
+            return (first, second);
+        }
         if let Some(scan) = &self.scan {
             let n = l.count(scan.progress.files.load(Relaxed));
             let place = scan.progress.place.lock().map(|s| s.clone()).unwrap_or_default();
@@ -407,25 +420,26 @@ impl Dusty {
         let rect = ui.max_rect();
         ui.painter().rect_filled(rect, CornerRadius::same(14), p.well);
         let filtered = !self.kinds.is_empty() || !self.search.trim().is_empty();
-        let text = if self.scan.is_some() {
-            dust::motes(&ui.painter_at(rect), rect, p.quiet, self.dust.still);
-            l.t(
-                "Looking. Big things land here as they turn up.",
-                "Keresek. A nagy dolgok itt landolnak, ahogy előkerülnek.",
-            )
-        } else if self.items.is_empty() {
-            l.t(
-                "Nothing over 100 MB here. Try another drive or folder.",
-                "Itt semmi sincs 100 MB felett. Próbálj másik meghajtót vagy mappát.",
-            )
-        } else if filtered {
-            l.t("Nothing matches the search and filters.", "Semmi sem felel meg a keresésnek és a szűrőknek.")
-        } else {
-            l.t(
-                "Nothing is that big and that old. Move a slider to the left.",
-                "Nincs ennyire nagy és ennyire régi. Húzd balra valamelyik csúszkát.",
-            )
-        };
+        let text =
+            if self.scan.is_some() || (self.items.is_empty() && self.took.is_none() && !self.stopped && !self.demo) {
+                dust::motes(&ui.painter_at(rect), rect, p.quiet, self.dust.still);
+                l.t(
+                    "Looking. Big things land here as they turn up.",
+                    "Keresek. A nagy dolgok itt landolnak, ahogy előkerülnek.",
+                )
+            } else if self.items.is_empty() {
+                l.t(
+                    "Nothing over 100 MB here. Try another drive or folder.",
+                    "Itt semmi sincs 100 MB felett. Próbálj másik meghajtót vagy mappát.",
+                )
+            } else if filtered {
+                l.t("Nothing matches the search and filters.", "Semmi sem felel meg a keresésnek és a szűrőknek.")
+            } else {
+                l.t(
+                    "Nothing is that big and that old. Move a slider to the left.",
+                    "Nincs ennyire nagy és ennyire régi. Húzd balra valamelyik csúszkát.",
+                )
+            };
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(rect.height() * 0.42);
@@ -692,6 +706,11 @@ fn drive_card(ui: &mut Ui, l: Lang, d: &Drive, on: bool, size: egui::Vec2, grown
     focus_ring(ui, &r, rect);
     r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, &name));
     r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// Keeps both ends of a long path.

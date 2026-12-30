@@ -7,6 +7,7 @@ use crate::dust::Dust;
 use crate::filter::{Limits, shorten};
 use crate::guard::Guard;
 use crate::i18n::Lang;
+use crate::memory::{self, Remembered};
 use crate::model::{Item, Kind, now};
 use crate::platform::{self, Drive};
 use crate::remove::{self, Failure};
@@ -40,6 +41,7 @@ pub enum Sort {
 enum Outcome {
     Recycled(Vec<(Item, Result<(), Failure>)>),
     Deleted(Box<Item>, Result<(), Failure>),
+    Remembered(Option<Remembered>),
     Measured(Spot, u64),
     Cleaned(u64),
     Emptied(u64),
@@ -108,6 +110,10 @@ pub struct Dusty {
     scan_since: Instant,
     /// Files checked and seconds taken by the last complete scan.
     pub took: Option<(u64, f32)>,
+    /// When what's shown was found, if that was in an earlier run.
+    pub from: Option<i64>,
+    /// Collects a repeated scan, while the earlier results stay on show.
+    fresh: Option<Vec<Item>>,
 }
 
 impl Dusty {
@@ -115,7 +121,7 @@ impl Dusty {
         theme::install(&cc.egui_ctx);
         let settings = Settings::load();
         let drives = if demo { demo::drives() } else { platform::drives() };
-        let app = Dusty {
+        let mut app = Dusty {
             limits: settings.limits(),
             saved: settings.clone(),
             settings,
@@ -149,8 +155,15 @@ impl Dusty {
             view_since: -1.0,
             scan_since: Instant::now(),
             took: None,
+            from: None,
+            fresh: None,
         };
         app.apply_theme(&cc.egui_ctx);
+        if !demo && memory::exists() {
+            // Goes straight to the results. They land in a moment.
+            app.scanned = true;
+            app.job(&cc.egui_ctx, || Outcome::Remembered(memory::load()));
+        }
         app
     }
 
@@ -194,6 +207,8 @@ impl Dusty {
         self.items.clear();
         self.selected.clear();
         self.notice = None;
+        self.from = None;
+        self.fresh = None;
         self.scanned = true;
         self.stopped = false;
         self.took = None;
@@ -205,6 +220,31 @@ impl Dusty {
         let roots = self.roots();
         let ctx = ctx.clone();
         self.scan = Some(scan::start(roots, move || ctx.request_repaint()));
+    }
+
+    /// Looks again in the background, leaving everything on show as it is until that's done.
+    fn refresh(&mut self, ctx: &egui::Context) {
+        self.fresh = Some(Vec::new());
+        self.scan_since = Instant::now();
+        let waker = ctx.clone();
+        self.scan = Some(scan::start(self.roots(), move || waker.request_repaint()));
+    }
+
+    fn finish_scan(&mut self, files: u64) {
+        self.scan = None;
+        let fresh = self.fresh.take();
+        if self.stopped {
+            return;
+        }
+        self.took = Some((files, self.scan_since.elapsed().as_secs_f32()));
+        if let Some(fresh) = fresh {
+            self.items = fresh;
+            self.now = now();
+            self.from = None;
+            let there: HashSet<&PathBuf> = self.items.iter().map(|i| &i.path).collect();
+            self.selected.retain(|p| there.contains(p));
+        }
+        memory::save(self.now, &self.roots(), &self.items);
     }
 
     /// Chosen drives plus added folders, without folders that a chosen drive already covers.
@@ -235,14 +275,13 @@ impl Dusty {
             let mut done = false;
             for event in scan.events.try_iter() {
                 match event {
-                    Event::Found(item) => self.items.push(item),
+                    Event::Found(item) => self.fresh.as_mut().unwrap_or(&mut self.items).push(item),
                     Event::Done => done = true,
                 }
             }
             let files = scan.progress.files.load(Relaxed);
             let title = if done {
-                self.scan = None;
-                self.took = Some((files, self.scan_since.elapsed().as_secs_f32()));
+                self.finish_scan(files);
                 "Dusty".to_string()
             } else {
                 ctx.request_repaint_after(Duration::from_millis(100));
@@ -311,6 +350,21 @@ impl Dusty {
                 }
                 self.refresh_drives();
             }
+            Outcome::Remembered(None) => self.scanned = false,
+            Outcome::Remembered(Some(last)) => {
+                self.now = now();
+                self.from = Some(last.when);
+                self.items = last.items;
+                let drives: HashSet<&PathBuf> = self.drives.iter().map(|d| &d.root).collect();
+                let roots: Vec<PathBuf> = last.roots.into_iter().filter(|r| r.is_dir()).collect();
+                self.extra = roots.iter().filter(|r| !drives.contains(r)).cloned().collect();
+                self.chosen = roots.into_iter().collect();
+                if self.chosen.is_empty() {
+                    self.scanned = false;
+                } else {
+                    self.refresh(ctx);
+                }
+            }
             Outcome::Measured(spot, size) => {
                 self.spots.insert(spot, size);
             }
@@ -328,6 +382,9 @@ impl Dusty {
             self.blocks.specks.puff(rect, theme::paint(item.kind));
         }
         self.items.retain(|i| i.path != item.path);
+        if let Some(fresh) = &mut self.fresh {
+            fresh.retain(|i| i.path != item.path);
+        }
         self.selected.remove(&item.path);
     }
 
