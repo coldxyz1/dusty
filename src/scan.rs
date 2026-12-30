@@ -1,6 +1,6 @@
 //! Walks the chosen drives and reports what is big, with the best "last used" date it can find.
 
-use crate::guard::norm;
+use crate::guard::{Guard, norm};
 use crate::model::{Evidence, Item, Kind, MIN_SIZE, Removal, now, unix};
 use crate::platform::skip_file;
 use crate::sources::{self, Found};
@@ -55,6 +55,7 @@ struct Walker<'a> {
     tx: &'a Sender<Event>,
     wake: &'a (dyn Fn() + Send + Sync),
     now: i64,
+    guard: Guard,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -76,7 +77,7 @@ struct Listing {
 
 impl Walker<'_> {
     fn new<'a>(progress: &'a Progress, tx: &'a Sender<Event>, wake: &'a (dyn Fn() + Send + Sync)) -> Walker<'a> {
-        Walker { progress, tx, wake, now: now() }
+        Walker { progress, tx, wake, now: now(), guard: Guard::system() }
     }
 
     fn run(&self, roots: &[PathBuf]) {
@@ -189,7 +190,18 @@ impl Walker<'_> {
         if self.stopped() || (!top && claimed.contains(&norm(dir))) {
             return;
         }
-        if !top && looks_like_game(dir) {
+        // A game or program that nothing knows how to uninstall is offered whole, or not at all:
+        // deleting single files out of it would only break it.
+        let whole = if top || is_catch_all(dir) || !self.guard.allows(dir) {
+            None
+        } else if looks_like_game(dir) {
+            Some(Kind::Game)
+        } else if looks_like_toolkit(dir) {
+            Some(Kind::App)
+        } else {
+            None
+        };
+        if let Some(kind) = whole {
             let m = self.measure(dir, &norm(dir), claimed);
             let (last_used, evidence) = self.last_used(dir, m, usage);
             self.report(Item {
@@ -199,17 +211,22 @@ impl Walker<'_> {
                 size: m.bytes,
                 last_used,
                 evidence,
-                kind: Kind::Game,
+                kind,
                 store: None,
                 removal: Removal::Trash,
             });
             return;
         }
         let listing = self.list(dir);
+        let beside_libraries =
+            listing.files.iter().any(|(e, _)| has_extension(&e.file_name().to_string_lossy(), &["dll"]));
         for (entry, meta) in &listing.files {
             let size = size_on_disk(meta);
             if size >= MIN_SIZE {
                 let name = entry.file_name().to_string_lossy().into_owned();
+                if is_program_part(&name, beside_libraries) {
+                    continue;
+                }
                 self.report(Item {
                     kind: Kind::of_file(&name),
                     name,
@@ -252,10 +269,7 @@ fn size_on_disk(meta: &Metadata) -> u64 {
 /// programs are listed through their uninstallers instead.
 fn is_off_limits(dir: &Path) -> bool {
     let name = file_name(dir).to_lowercase();
-    if matches!(
-        name.as_str(),
-        "$recycle.bin" | "system volume information" | "appdata" | ".git" | "xboxgames" | "windowsapps"
-    ) {
+    if matches!(name.as_str(), "$recycle.bin" | "system volume information" | "appdata" | "xboxgames" | "windowsapps") {
         return true;
     }
     let at_root = dir.parent().is_some_and(|p| p.parent().is_none());
@@ -282,6 +296,36 @@ fn is_off_limits(dir: &Path) -> bool {
             "proc" | "sys" | "dev" | "run" | "usr" | "etc" | "lib" | "lib64" | "bin" | "sbin" | "snap" | "var"
         );
     at_root && (windows || unix)
+}
+
+fn has_extension(name: &str, list: &[&str]) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| list.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Libraries, build output and programs that sit next to their libraries: useless on their own,
+/// and missed by whatever they belong to.
+fn is_program_part(name: &str, beside_libraries: bool) -> bool {
+    has_extension(name, &["dll", "sys", "lib", "a", "rlib", "rmeta", "so", "pdb", "node", "pyd", "ocx", "winmd"])
+        || (beside_libraries && has_extension(name, &["exe"]))
+}
+
+/// Folders where people drop all sorts of things. A program lying around in one doesn't make the
+/// whole folder a program.
+fn is_catch_all(dir: &Path) -> bool {
+    let name = file_name(dir).to_lowercase();
+    ["download", "letölt", "desktop", "asztal", "document", "dokumentum", "game", "játék", "jatek", "program"]
+        .iter()
+        .any(|w| name == *w || (name.starts_with(w) && name.chars().count() <= w.chars().count() + 5))
+}
+
+/// Unpacked developer tools and the like: a `lib` folder beside a `bin` folder with programs in it.
+fn looks_like_toolkit(dir: &Path) -> bool {
+    dir.join("lib").is_dir()
+        && std::fs::read_dir(dir.join("bin"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| has_extension(&e.file_name().to_string_lossy(), &["exe"]))
 }
 
 /// Recognises a game folder that no launcher knows about by the engine files next to its program.
@@ -370,6 +414,33 @@ mod tests {
         assert!(found.iter().all(|i| i.removal == Removal::Trash));
         // Just created here, so neither may look forgotten however old the contents claim to be.
         assert!(found.iter().all(|i| i.idle_days(now()) < 1.0));
+    }
+
+    #[test]
+    fn never_offers_pieces_of_a_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old = 1_600_000_000;
+        big_file(&root.join("Kit/bin/kit.exe"), 1 << 20, old);
+        big_file(&root.join("Kit/lib/modules"), 101 << 20, old);
+        big_file(&root.join("Loose/engine.dll"), 101 << 20, old);
+        big_file(&root.join("Loose/tool.exe"), 101 << 20, old);
+        big_file(&root.join(".cache/blob"), 101 << 20, old);
+        // One stray game in Downloads must not turn all of Downloads into a "game".
+        big_file(&root.join("Downloads/a.exe"), 1 << 20, old);
+        big_file(&root.join("Downloads/UnityPlayer.dll"), 1 << 20, old);
+        big_file(&root.join("Downloads/photos.zip"), 101 << 20, old);
+        let found: Vec<_> = collect(root).into_iter().map(|i| (i.name, i.kind)).collect();
+        assert_eq!(found, [("Kit".to_string(), Kind::App), ("photos.zip".to_string(), Kind::Archive)]);
+    }
+
+    #[test]
+    fn catch_all_folders() {
+        for yes in ["Downloads", "Letöltések", "Games", "Játékok", "Programok"] {
+            assert!(is_catch_all(Path::new(yes)), "{yes}");
+        }
+        assert!(!is_catch_all(Path::new("GameMaker Studio 2")));
+        assert!(!is_catch_all(Path::new("Old One")));
     }
 
     #[cfg(unix)]

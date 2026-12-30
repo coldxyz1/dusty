@@ -23,6 +23,10 @@ pub struct Found {
 pub fn installed() -> Vec<Found> {
     let mut all = steam_roots().iter().flat_map(|r| steam(r)).collect::<Vec<_>>();
     all.extend(windows_sources());
+    for f in &mut all {
+        // The registry likes trailing slashes. Rebuilding the path drops them.
+        f.path = f.path.components().collect();
+    }
     let mut seen = std::collections::HashSet::new();
     all.retain(|f| f.path.is_dir() && seen.insert(norm(&f.path)));
     all

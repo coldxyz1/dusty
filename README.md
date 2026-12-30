@@ -43,6 +43,8 @@ If the sources disagree, Dusty takes the later date. An update can therefore mak
 - Links and junctions, which are never followed.
 - OneDrive files that are only in the cloud, since they take up no space here.
 
+Dusty also leaves out loose parts of programs, such as `.dll` files, and folders whose names start with a dot, because deleting those breaks something else.
+
 It doesn't look inside AppData except for the caches in Quick clean. It needs no administrator rights and never connects to the internet.
 
 ## Windows may warn you
@@ -77,4 +79,4 @@ cargo run --release -- --report found.tsv
 
 ## License
 
-[MIT](LICENSE). The typeface is [Familjen Grotesk](https://github.com/Familjen/Familjen-Grotesk), under the [SIL Open Font License](assets/fonts/OFL.txt).
+[MIT](LICENSE). The typeface is [Familjen Grotesk](https://github.com/Familjen-Sthlm/Familjen-Grotesk), under the [SIL Open Font License](assets/fonts/OFL.txt).
