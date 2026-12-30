@@ -1,19 +1,22 @@
-//! The window.
+//! The window's state, its dialogs, and everything that happens in the background.
 
+use crate::blocks::Blocks;
 use crate::clean::Spot;
 use crate::demo;
+use crate::dust::Dust;
+use crate::filter::{Limits, shorten};
 use crate::guard::Guard;
 use crate::i18n::Lang;
-use crate::map::{self, Limits, SIZES, SPANS, shorten};
+use crate::memory::{self, Remembered};
 use crate::model::{Item, Kind, now};
 use crate::platform::{self, Drive};
 use crate::remove::{self, Failure};
 use crate::scan::{self, Event, Scan};
 use crate::settings::Settings;
 use crate::theme::{self, Palette};
+use crate::views::{brief, cancel};
 use eframe::egui::{
-    self, Align, Align2, Button, CornerRadius, Key, Layout, Margin, Modal, Rect, RichText, Role, ScrollArea, Sense,
-    Stroke, TextEdit, ThemePreference, Ui, UiBuilder, WidgetInfo, epaint::StrokeKind, pos2, vec2,
+    self, Align, Key, Layout, Margin, Modal, RichText, ScrollArea, ThemePreference, Ui, UiBuilder, vec2,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -28,7 +31,7 @@ pub enum View {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Sort {
+pub enum Sort {
     Size,
     Used,
     Name,
@@ -38,6 +41,7 @@ enum Sort {
 enum Outcome {
     Recycled(Vec<(Item, Result<(), Failure>)>),
     Deleted(Box<Item>, Result<(), Failure>),
+    Remembered(Option<Remembered>),
     Measured(Spot, u64),
     Cleaned(u64),
     Emptied(u64),
@@ -58,34 +62,58 @@ enum Dialog {
     ConfirmClean,
 }
 
+/// What just happened.
+#[derive(Clone)]
+pub struct Notice {
+    pub bytes: u64,
+    pub text: String,
+    /// Whether to offer emptying the Recycle Bin.
+    pub bin: bool,
+    /// When it first showed.
+    pub since: Option<f64>,
+}
+
 pub struct Dusty {
-    settings: Settings,
+    pub settings: Settings,
     saved: Settings,
-    demo: bool,
-    drives: Vec<Drive>,
-    chosen: HashSet<PathBuf>,
-    extra: Vec<PathBuf>,
-    view: View,
-    limits: Limits,
-    items: Vec<Item>,
-    now: i64,
-    scan: Option<Scan>,
-    scanned: bool,
-    stopped: bool,
-    kinds: HashSet<Kind>,
-    search: String,
-    sort: Sort,
-    descending: bool,
-    selected: HashSet<PathBuf>,
-    scroll_to: Option<PathBuf>,
+    pub demo: bool,
+    pub drives: Vec<Drive>,
+    pub chosen: HashSet<PathBuf>,
+    pub extra: Vec<PathBuf>,
+    pub view: View,
+    pub limits: Limits,
+    pub items: Vec<Item>,
+    pub now: i64,
+    pub scan: Option<Scan>,
+    pub scanned: bool,
+    pub stopped: bool,
+    pub kinds: HashSet<Kind>,
+    pub search: String,
+    pub sort: Sort,
+    pub selected: HashSet<PathBuf>,
+    pub scroll_to: Option<PathBuf>,
     dialog: Option<Dialog>,
     jobs: Vec<Receiver<Outcome>>,
-    /// What just happened, and whether to offer emptying the Recycle Bin.
-    notice: Option<(String, bool)>,
-    spots: HashMap<Spot, u64>,
-    ticked: HashSet<Spot>,
-    asked_spots: bool,
+    pub notice: Option<Notice>,
+    pub spots: HashMap<Spot, u64>,
+    pub ticked: HashSet<Spot>,
+    pub asked_spots: bool,
     last_check: Instant,
+    pub dust: Dust,
+    pub blocks: Blocks,
+    /// Pointed at in the blocks, and in the list.
+    pub over: Option<usize>,
+    pub pointed: Option<usize>,
+    /// When the app, and the open view, appeared.
+    pub opened: f64,
+    pub view_since: f64,
+    scan_since: Instant,
+    /// Files checked and seconds taken by the last complete scan.
+    pub took: Option<(u64, f32)>,
+    /// When what's shown was found, if that was in an earlier run.
+    pub from: Option<i64>,
+    /// Collects a repeated scan, while the earlier results stay on show.
+    fresh: Option<Vec<Item>>,
 }
 
 impl Dusty {
@@ -93,7 +121,7 @@ impl Dusty {
         theme::install(&cc.egui_ctx);
         let settings = Settings::load();
         let drives = if demo { demo::drives() } else { platform::drives() };
-        let app = Dusty {
+        let mut app = Dusty {
             limits: settings.limits(),
             saved: settings.clone(),
             settings,
@@ -110,7 +138,6 @@ impl Dusty {
             kinds: HashSet::new(),
             search: String::new(),
             sort: Sort::Size,
-            descending: true,
             selected: HashSet::new(),
             scroll_to: None,
             dialog: None,
@@ -120,8 +147,23 @@ impl Dusty {
             ticked: Spot::ALL.into_iter().filter(|s| s.on_by_default()).collect(),
             asked_spots: false,
             last_check: Instant::now(),
+            dust: Dust::new(&cc.egui_ctx),
+            blocks: Blocks::default(),
+            over: None,
+            pointed: None,
+            opened: 0.0,
+            view_since: -1.0,
+            scan_since: Instant::now(),
+            took: None,
+            from: None,
+            fresh: None,
         };
         app.apply_theme(&cc.egui_ctx);
+        if !demo && memory::exists() {
+            // Goes straight to the results. They land in a moment.
+            app.scanned = true;
+            app.job(&cc.egui_ctx, || Outcome::Remembered(memory::load()));
+        }
         app
     }
 
@@ -138,6 +180,7 @@ impl Dusty {
         let old = |i: &&Item| ["Ironwake Online", "Riftline Arena", "phone_backup_2022.zip"].contains(&i.name.as_str());
         match scene {
             "clean" => self.view = View::Clean,
+            "crowd" => self.items = demo::crowd(),
             "selected" | "confirm" | "after" => {
                 self.selected = self.items.iter().filter(old).map(|i| i.path.clone()).collect();
                 if scene != "selected" {
@@ -151,7 +194,7 @@ impl Dusty {
         }
     }
 
-    fn apply_theme(&self, ctx: &egui::Context) {
+    pub fn apply_theme(&self, ctx: &egui::Context) {
         ctx.set_theme(match self.settings.dark {
             None => ThemePreference::System,
             Some(true) => ThemePreference::Dark,
@@ -159,13 +202,17 @@ impl Dusty {
         });
     }
 
-    fn start_scan(&mut self, ctx: &egui::Context) {
+    pub fn start_scan(&mut self, ctx: &egui::Context) {
         self.now = now();
         self.items.clear();
         self.selected.clear();
         self.notice = None;
+        self.from = None;
+        self.fresh = None;
         self.scanned = true;
         self.stopped = false;
+        self.took = None;
+        self.scan_since = Instant::now();
         if self.demo {
             self.items = demo::items();
             return;
@@ -173,6 +220,31 @@ impl Dusty {
         let roots = self.roots();
         let ctx = ctx.clone();
         self.scan = Some(scan::start(roots, move || ctx.request_repaint()));
+    }
+
+    /// Looks again in the background, leaving everything on show as it is until that's done.
+    fn refresh(&mut self, ctx: &egui::Context) {
+        self.fresh = Some(Vec::new());
+        self.scan_since = Instant::now();
+        let waker = ctx.clone();
+        self.scan = Some(scan::start(self.roots(), move || waker.request_repaint()));
+    }
+
+    fn finish_scan(&mut self, files: u64) {
+        self.scan = None;
+        let fresh = self.fresh.take();
+        if self.stopped {
+            return;
+        }
+        self.took = Some((files, self.scan_since.elapsed().as_secs_f32()));
+        if let Some(fresh) = fresh {
+            self.items = fresh;
+            self.now = now();
+            self.from = None;
+            let there: HashSet<&PathBuf> = self.items.iter().map(|i| &i.path).collect();
+            self.selected.retain(|p| there.contains(p));
+        }
+        memory::save(self.now, &self.roots(), &self.items);
     }
 
     /// Chosen drives plus added folders, without folders that a chosen drive already covers.
@@ -203,15 +275,20 @@ impl Dusty {
             let mut done = false;
             for event in scan.events.try_iter() {
                 match event {
-                    Event::Found(item) => self.items.push(item),
+                    Event::Found(item) => self.fresh.as_mut().unwrap_or(&mut self.items).push(item),
                     Event::Done => done = true,
                 }
             }
-            if done {
-                self.scan = None;
+            let files = scan.progress.files.load(Relaxed);
+            let title = if done {
+                self.finish_scan(files);
+                "Dusty".to_string()
             } else {
-                ctx.request_repaint_after(Duration::from_millis(120));
-            }
+                ctx.request_repaint_after(Duration::from_millis(100));
+                format!("Dusty: {}", self.settings.lang.count(files))
+            };
+            // Shows in the taskbar, for anyone who does something else meanwhile.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
         let mut outcomes = Vec::new();
         self.jobs.retain(|rx| match rx.try_recv() {
@@ -245,16 +322,11 @@ impl Dusty {
                     }
                 }
                 if after.recycled > 0 {
-                    let size = l.size(after.recycled);
-                    self.notice = Some((
-                        match l {
-                            Lang::En => {
-                                format!("{size} moved to the Recycle Bin. The space is yours once you empty it.")
-                            }
-                            Lang::Hu => format!("{size} a Lomtárba került. A hely az ürítés után szabadul fel."),
-                        },
-                        true,
-                    ));
+                    let text = l.t(
+                        "moved to the Recycle Bin. Empty it to get the space back",
+                        "a Lomtárba került. Ürítsd ki, hogy a hely felszabaduljon",
+                    );
+                    self.tell(after.recycled, text, true);
                 }
                 after.uninstall =
                     self.picked().into_iter().filter(|i| !i.removal.is_trash()).map(|i| (i, None)).collect();
@@ -274,16 +346,31 @@ impl Dusty {
                 }
                 if result.is_ok() {
                     self.forget(&item);
-                    self.notice = Some((freed(l, item.size), false));
+                    self.tell_freed(item.size);
                 }
                 self.refresh_drives();
+            }
+            Outcome::Remembered(None) => self.scanned = false,
+            Outcome::Remembered(Some(last)) => {
+                self.now = now();
+                self.from = Some(last.when);
+                self.items = last.items;
+                let drives: HashSet<&PathBuf> = self.drives.iter().map(|d| &d.root).collect();
+                let roots: Vec<PathBuf> = last.roots.into_iter().filter(|r| r.is_dir()).collect();
+                self.extra = roots.iter().filter(|r| !drives.contains(r)).cloned().collect();
+                self.chosen = roots.into_iter().collect();
+                if self.chosen.is_empty() {
+                    self.scanned = false;
+                } else {
+                    self.refresh(ctx);
+                }
             }
             Outcome::Measured(spot, size) => {
                 self.spots.insert(spot, size);
             }
             Outcome::Cleaned(bytes) | Outcome::Emptied(bytes) => {
                 self.dialog = None;
-                self.notice = Some((freed(l, bytes), false));
+                self.tell_freed(bytes);
                 self.refresh_drives();
                 self.measure_spots(ctx);
             }
@@ -291,7 +378,13 @@ impl Dusty {
     }
 
     fn forget(&mut self, item: &Item) {
+        if let Some(rect) = self.blocks.place_of(&item.path).filter(|_| !self.dust.still) {
+            self.blocks.specks.puff(rect, theme::paint(item.kind));
+        }
         self.items.retain(|i| i.path != item.path);
+        if let Some(fresh) = &mut self.fresh {
+            fresh.retain(|i| i.path != item.path);
+        }
         self.selected.remove(&item.path);
     }
 
@@ -301,7 +394,7 @@ impl Dusty {
         }
     }
 
-    fn measure_spots(&mut self, ctx: &egui::Context) {
+    pub fn measure_spots(&mut self, ctx: &egui::Context) {
         self.spots.clear();
         self.asked_spots = true;
         for spot in Spot::ALL {
@@ -342,7 +435,7 @@ impl Dusty {
         });
     }
 
-    fn passes(&self, item: &Item) -> bool {
+    pub fn passes(&self, item: &Item) -> bool {
         let needle = self.search.trim().to_lowercase();
         (self.kinds.is_empty() || self.kinds.contains(&item.kind))
             && (needle.is_empty()
@@ -350,593 +443,60 @@ impl Dusty {
                 || item.path.to_string_lossy().to_lowercase().contains(&needle))
     }
 
-    /// Indices of what the list shows, in order.
-    fn listed(&self) -> Vec<usize> {
+    /// Indices of everything the filters let through, biggest first.
+    pub fn found(&self) -> Vec<usize> {
         let mut v: Vec<usize> = (0..self.items.len())
             .filter(|&i| self.limits.admits(&self.items[i], self.now) && self.passes(&self.items[i]))
             .collect();
-        let items = &self.items;
         v.sort_by(|&a, &b| {
-            let (a, b) = (&items[a], &items[b]);
-            let order = match self.sort {
-                Sort::Size => a.size.cmp(&b.size),
-                Sort::Used => b.last_used.cmp(&a.last_used),
-                Sort::Name => b.name.to_lowercase().cmp(&a.name.to_lowercase()),
-            };
-            let order = if self.descending { order.reverse() } else { order };
-            order.then_with(|| a.path.cmp(&b.path))
+            let (a, b) = (&self.items[a], &self.items[b]);
+            b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path))
         });
         v
     }
 
-    fn toggle(&mut self, path: &PathBuf) {
+    /// The same, in the order picked for the list.
+    pub fn sorted(&self, found: &[usize]) -> Vec<usize> {
+        let mut v = found.to_vec();
+        match self.sort {
+            Sort::Size => {}
+            Sort::Used => v.sort_by_key(|&i| self.items[i].last_used),
+            Sort::Name => v.sort_by_cached_key(|&i| self.items[i].name.to_lowercase()),
+        }
+        v
+    }
+
+    pub fn stop_scan(&mut self) {
+        self.stopped = true;
+        if let Some(s) = &self.scan {
+            s.progress.stop.store(true, Relaxed);
+        }
+    }
+
+    pub fn ask_to_remove(&mut self) {
+        self.dialog = Some(Dialog::Confirm);
+    }
+
+    pub fn ask_to_empty_bin(&mut self) {
+        self.dialog = Some(Dialog::EmptyBin);
+    }
+
+    pub fn ask_to_clean(&mut self) {
+        self.dialog = Some(Dialog::ConfirmClean);
+    }
+
+    fn tell(&mut self, bytes: u64, text: &str, bin: bool) {
+        self.notice = Some(Notice { bytes, text: text.into(), bin, since: None });
+    }
+
+    fn tell_freed(&mut self, bytes: u64) {
+        self.tell(bytes, self.settings.lang.t("freed", "felszabadult"), false);
+    }
+
+    pub fn toggle(&mut self, path: &PathBuf) {
         if !self.selected.remove(path) {
             self.selected.insert(path.clone());
         }
-    }
-
-    // ---- Drawing ----
-
-    fn header(&mut self, ui: &mut Ui) {
-        let p = Palette::of(ui.ctx());
-        let l = self.settings.lang;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Dusty").font(theme::bold(26.0)));
-            ui.add_space(18.0);
-            for (view, label) in [
-                (View::Find, l.t("Big and forgotten", "Nagy és elfeledett")),
-                (View::Clean, l.t("Quick clean", "Gyors takarítás")),
-            ] {
-                let on = self.view == view;
-                let text = RichText::new(label).font(theme::semi(16.0)).color(if on { p.ink } else { p.quiet });
-                let r = ui.add(Button::new(text).frame(false));
-                if on {
-                    let line = r.rect;
-                    ui.painter().hline(line.x_range(), r.rect.bottom() + 3.0, Stroke::new(3.0, p.action));
-                }
-                r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, label));
-                if r.clicked() {
-                    self.view = view;
-                }
-                ui.add_space(12.0);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let dark = ui.ctx().theme() == egui::Theme::Dark;
-                if ui.button(if dark { l.t("Light", "Világos") } else { l.t("Dark", "Sötét") }).clicked() {
-                    self.settings.dark = Some(!dark);
-                    self.apply_theme(ui.ctx());
-                }
-                if ui.button(l.t("Magyar", "English")).clicked() {
-                    self.settings.lang = if l == Lang::En { Lang::Hu } else { Lang::En };
-                }
-                if self.scanned || self.view == View::Clean {
-                    ui.add_space(12.0);
-                    for d in self.drives.iter().take(4).rev() {
-                        let free = l.size(d.free);
-                        ui.label(
-                            RichText::new(match l {
-                                Lang::En => format!("{} {free} free", d.short()),
-                                Lang::Hu => format!("{} {free} szabad", d.short()),
-                            })
-                            .color(p.quiet),
-                        );
-                        let (rect, _) = ui.allocate_exact_size(vec2(54.0, 10.0), Sense::hover());
-                        theme::gauge(ui.painter(), rect, 1.0 - d.free as f32 / d.total.max(1) as f32, p, p.sheet);
-                        ui.add_space(6.0);
-                    }
-                }
-            });
-        });
-    }
-
-    fn welcome(&mut self, ui: &mut Ui) {
-        let p = Palette::of(ui.ctx());
-        let l = self.settings.lang;
-        ui.add_space((ui.available_height() * 0.10).min(80.0));
-        ui.horizontal(|ui| {
-            ui.add_space((ui.available_width() - 720.0).max(0.0) * 0.5);
-            ui.vertical(|ui| {
-                ui.set_width(720.0_f32.min(ui.available_width()));
-                ui.label(
-                    RichText::new(l.t("Find what you stopped using", "Keresd meg, amit már nem használsz"))
-                        .font(theme::bold(38.0)),
-                );
-                ui.label(
-                    RichText::new(l.t(
-                        "Games you finished years ago, old downloads, forgotten recordings. Pick where to look. Nothing is deleted until you say so.",
-                        "Évekkel ezelőtt befejezett játékok, régi letöltések, elfelejtett felvételek. Válaszd ki, hol keressek. Amíg nem mondod, semmi sem törlődik.",
-                    ))
-                    .size(17.0)
-                    .color(p.quiet),
-                );
-                ui.add_space(18.0);
-                let drives = self.drives.clone();
-                for d in &drives {
-                    let on = self.chosen.contains(&d.root);
-                    if drive_row(ui, p, l, d, on) {
-                        if on { self.chosen.remove(&d.root) } else { self.chosen.insert(d.root.clone()) };
-                    }
-                }
-                for folder in self.extra.clone() {
-                    let mut on = self.chosen.contains(&folder);
-                    if ui.checkbox(&mut on, folder.display().to_string()).clicked() {
-                        if on { self.chosen.insert(folder) } else { self.chosen.remove(&folder) };
-                    }
-                }
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.chosen.is_empty(), theme::primary(p, l.t("Start looking", "Keresés indítása"))).clicked() {
-                        self.start_scan(ui.ctx());
-                    }
-                    if ui.add(Button::new(l.t("Add a folder", "Mappa hozzáadása")).min_size(vec2(0.0, 38.0))).clicked()
-                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                    {
-                        self.chosen.insert(folder.clone());
-                        if !self.extra.contains(&folder) {
-                            self.extra.push(folder);
-                        }
-                    }
-                });
-            });
-        });
-    }
-
-    fn sentence(&mut self, ui: &mut Ui, found: &[usize]) {
-        let p = Palette::of(ui.ctx());
-        let l = self.settings.lang;
-        ui.horizontal(|ui| {
-            let big = |s: &str| RichText::new(s).font(theme::semi(20.0));
-            ui.label(big(l.t("Show things over", "Mutasd, ami nagyobb, mint")));
-            egui::ComboBox::from_id_salt("size")
-                .width(96.0)
-                .selected_text(big(&l.size(self.limits.size)).color(p.forgotten))
-                .show_ui(ui, |ui| {
-                    for s in SIZES {
-                        ui.selectable_value(&mut self.limits.size, s, l.size(s));
-                    }
-                });
-            ui.label(big(l.t("last used", "utoljára használva")));
-            egui::ComboBox::from_id_salt("span")
-                .width(180.0)
-                .selected_text(big(l.span(self.limits.days)).color(p.forgotten))
-                .show_ui(ui, |ui| {
-                    for d in SPANS {
-                        ui.selectable_value(&mut self.limits.days, d, l.span(d));
-                    }
-                });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.scan.is_some() {
-                    if ui.button(l.t("Stop", "Leállítás")).clicked() {
-                        self.stopped = true;
-                        if let Some(s) = &self.scan {
-                            s.progress.stop.store(true, Relaxed);
-                        }
-                    }
-                    ui.spinner();
-                } else if ui.button(l.t("Look again", "Új keresés")).clicked() {
-                    self.scanned = false;
-                }
-                ui.add_space(6.0);
-                let total: u64 = found.iter().map(|&i| self.items[i].size).sum();
-                if !found.is_empty() {
-                    ui.label(RichText::new(l.size(total)).font(theme::bold(26.0)).color(p.forgotten));
-                    ui.label(RichText::new(format!("{},", l.things(found.len()))).size(16.0).color(p.quiet));
-                }
-            });
-        });
-    }
-
-    fn filters(&mut self, ui: &mut Ui) {
-        let p = Palette::of(ui.ctx());
-        let l = self.settings.lang;
-        ui.horizontal(|ui| {
-            let mut counts: HashMap<Kind, usize> = HashMap::new();
-            for i in self.items.iter().filter(|i| self.limits.admits(i, self.now)) {
-                *counts.entry(i.kind).or_default() += 1;
-            }
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let everything = self.kinds.is_empty();
-            if chip(ui, p, l.t("Everything", "Minden"), everything) {
-                self.kinds.clear();
-            }
-            for k in Kind::ALL {
-                let n = counts.get(&k).copied().unwrap_or(0);
-                let on = self.kinds.contains(&k);
-                if (n > 0 || on) && chip(ui, p, &format!("{} {n}", l.kinds(k)), on) {
-                    if on {
-                        self.kinds.remove(&k)
-                    } else {
-                        self.kinds.insert(k)
-                    };
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.search)
-                        .hint_text(l.t("Search by name or folder", "Keresés név vagy mappa szerint"))
-                        .desired_width(230.0)
-                        .margin(Margin::symmetric(10, 7)),
-                );
-            });
-        });
-    }
-
-    fn list(&mut self, ui: &mut Ui, found: &[usize]) {
-        let p = Palette::of(ui.ctx());
-        let l = self.settings.lang;
-        let frame = theme::sheet(p).inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 4 });
-        frame.show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            if found.is_empty() {
-                self.nothing(ui);
-                return;
-            }
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let bar = ui.spacing().scroll.bar_width
-                + ui.spacing().scroll.bar_inner_margin
-                + ui.spacing().scroll.bar_outer_margin;
-
-            // Column headings.
-            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-            let cols = Columns::of(Rect::from_min_max(head.min, head.max - vec2(bar, 0.0)));
-            let all = found.iter().all(|&i| self.selected.contains(&self.items[i].path));
-            let r = ui.interact(cols.tick, ui.scope_id().with("all"), Sense::click());
-            tick(ui, p, cols.tick, all, &r);
-            r.widget_info(|| {
-                WidgetInfo::selected(
-                    Role::CheckBox,
-                    true,
-                    all,
-                    l.t("Select everything shown", "Minden látható kijelölése"),
-                )
-            });
-            if r.on_hover_text(l.t("Select everything shown", "Minden látható kijelölése")).clicked() {
-                for &i in found {
-                    let path = self.items[i].path.clone();
-                    if all {
-                        self.selected.remove(&path)
-                    } else {
-                        self.selected.insert(path)
-                    };
-                }
-            }
-            for (sort, rect, label, right) in [
-                (Sort::Name, cols.name, l.t("Name", "Név"), false),
-                (Sort::Used, cols.used, l.t("Last used", "Utoljára használva"), false),
-                (Sort::Size, cols.size, l.t("Size", "Méret"), true),
-            ] {
-                let on = self.sort == sort;
-                let r = ui.interact(rect, ui.scope_id().with(label), Sense::click());
-                let colour = if on || r.hovered() { p.ink } else { p.quiet };
-                let galley = ui.painter().layout_no_wrap(label.into(), theme::semi(14.0), colour);
-                let width = galley.size().x;
-                let x = if right { rect.right() - width } else { rect.left() };
-                ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, colour);
-                if on {
-                    let cx = if right { x - 11.0 } else { x + width + 11.0 };
-                    arrow(ui, pos2(cx, rect.center().y), self.descending, p);
-                }
-                focus_ring(ui, p, &r, rect);
-                r.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.descending = if on { !self.descending } else { true };
-                    self.sort = sort;
-                }
-            }
-            ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, p.line));
-
-            const ROW: f32 = 52.0;
-            let mut area = ScrollArea::vertical().auto_shrink(false).id_salt("list");
-            if let Some(path) = self.scroll_to.take()
-                && let Some(n) = found.iter().position(|&i| self.items[i].path == path)
-            {
-                area = area.vertical_scroll_offset((n as f32 * ROW - ui.available_height() / 2.0 + ROW / 2.0).max(0.0));
-            }
-            area.show_rows(ui, ROW, found.len(), |ui, range| {
-                for n in range {
-                    self.row(ui, found[n], ROW);
-                }
-            });
-        });
-    }
-
-    fn row(&mut self, ui: &mut Ui, index: usize, height: f32) {
-        let p = Palette::of(ui.ctx());
-        let l = self.settings.lang;
-        let item = &self.items[index];
-        let id = ui.scope_id().with(&item.path);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        let r = ui.interact(rect, id, Sense::click());
-        let on = self.selected.contains(&item.path);
-        let cols = Columns::of(rect);
-        if on {
-            ui.painter().rect_filled(rect, CornerRadius::ZERO, p.action.gamma_multiply(0.12));
-        } else if r.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::ZERO, p.floor.gamma_multiply(0.5));
-        }
-        ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.line.gamma_multiply(0.5)));
-        tick(ui, p, cols.tick, on, &r);
-        focus_ring(ui, p, &r, rect);
-
-        let two_lines = |ui: &Ui, rect: Rect, top: &str, bottom: &str, colour| {
-            let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-            painter.text(pos2(rect.left(), rect.center().y - 1.0), Align2::LEFT_BOTTOM, top, theme::semi(15.0), colour);
-            painter.text(
-                pos2(rect.left(), rect.center().y + 2.0),
-                Align2::LEFT_TOP,
-                bottom,
-                theme::text(13.0),
-                p.quiet,
-            );
-        };
-        // The end of a path says more than its middle.
-        let room = (cols.name.width() / 7.0) as usize;
-        two_lines(ui, cols.name, &shorten(&item.name, room), &middle(&item.path.display().to_string(), room), p.ink);
-        let kind =
-            item.store.map(|s| format!("{}, {s}", l.kind(item.kind))).unwrap_or_else(|| l.kind(item.kind).into());
-        ui.painter().with_clip_rect(cols.kind.intersect(ui.clip_rect())).text(
-            cols.kind.left_center(),
-            Align2::LEFT_CENTER,
-            kind,
-            theme::text(14.0),
-            p.quiet,
-        );
-        let days = item.idle_days(self.now);
-        let age = p.age(map::age_fraction(days));
-        two_lines(
-            ui,
-            cols.used,
-            &l.ago(days),
-            &l.evidence(item),
-            if days < 90.0 { p.ink } else { p.ink.lerp_to_gamma(age, 0.85) },
-        );
-        ui.painter().text(cols.size.right_center(), Align2::RIGHT_CENTER, l.size(item.size), theme::semi(16.0), p.ink);
-
-        let hint = l.t("Show in folder", "Megnyitás a mappában");
-        let open = ui.interact(cols.open, id.with("open"), Sense::click());
-        folder_icon(ui, cols.open.center(), if open.hovered() { p.action } else { p.quiet });
-        focus_ring(ui, p, &open, cols.open);
-        open.widget_info(|| WidgetInfo::labeled(Role::Button, true, hint));
-        r.widget_info(|| {
-            WidgetInfo::selected(Role::CheckBox, true, on, format!("{}, {}", item.name, l.size(item.size)))
-        });
-        let path = item.path.clone();
-        if open.on_hover_text(hint).clicked() {
-            if !self.demo {
-                platform::show_in_folder(&path);
-            }
-        } else if r.clicked() {
-            self.toggle(&path);
-        }
-    }
-
-    fn nothing(&mut self, ui: &mut Ui) {
-        let p = Palette::of(ui.ctx());
-        let l = self.settings.lang;
-        let filtered = !self.kinds.is_empty() || !self.search.trim().is_empty();
-        let text = if self.scan.is_some() && self.items.is_empty() {
-            l.t("Looking. Things appear here as they turn up.", "Keresek. Ami előkerül, itt jelenik meg.")
-        } else if self.items.is_empty() {
-            l.t(
-                "Nothing over 100 MB here. Try another drive or folder.",
-                "Itt semmi sincs 100 MB felett. Próbálj másik meghajtót vagy mappát.",
-            )
-        } else if filtered {
-            l.t("Nothing matches the search and filters.", "Semmi sem felel meg a keresésnek és a szűrőknek.")
-        } else {
-            l.t(
-                "Nothing is that big and that old. Drag the pink corner on the map down or to the left.",
-                "Nincs ennyire nagy és ennyire régi elem. Húzd a térképen a rózsaszín sarkot lejjebb vagy balra.",
-            )
-        };
-        ui.add_space(28.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(text).size(16.0).color(p.quiet));
-            if filtered && !self.items.is_empty() && ui.button(l.t("Clear filters", "Szűrők törlése")).clicked() {
-                self.kinds.clear();
-                self.search.clear();
-            }
-        });
-    }
-
-    fn progress_line(&self, ui: &mut Ui) {
-        let p = Palette::of(ui.ctx());
-        let l = self.settings.lang;
-        let text = if let Some(scan) = &self.scan {
-            let place = scan.progress.place.lock().map(|s| s.clone()).unwrap_or_default();
-            let n = l.count(scan.progress.files.load(Relaxed));
-            let place = middle(&place, 70);
-            match l {
-                Lang::En => format!("{n} files checked, now in {place}"),
-                Lang::Hu => format!("{n} fájl átnézve, most itt: {place}"),
-            }
-        } else if self.stopped {
-            l.t("Stopped early, so this list isn't complete.", "Leállítva, ezért a lista nem teljes.").into()
-        } else {
-            return;
-        };
-        ui.label(RichText::new(text).size(14.0).color(p.quiet));
-    }
-
-    fn footer(&mut self, ui: &mut Ui) {
-        let p = Palette::of(ui.ctx());
-        let l = self.settings.lang;
-        ui.horizontal(|ui| {
-            ui.set_min_height(40.0);
-            if let Some((text, bin)) = self.notice.clone()
-                && self.selected.is_empty()
-            {
-                ui.label(RichText::new(text).size(16.0));
-                if bin && ui.button(l.t("Empty the Recycle Bin", "Lomtár ürítése")).clicked() {
-                    self.dialog = Some(Dialog::EmptyBin);
-                }
-                return;
-            }
-            // Hidden picks still count, so say how many the filter is hiding.
-            let picked: Vec<&Item> = self.items.iter().filter(|i| self.selected.contains(&i.path)).collect();
-            if picked.is_empty() {
-                ui.label(
-                    RichText::new(l.t(
-                        "Tick what you want gone, in the list or on the map.",
-                        "Jelöld ki a listán vagy a térképen, ami mehet.",
-                    ))
-                    .size(16.0)
-                    .color(p.quiet),
-                );
-                return;
-            }
-            let total: u64 = picked.iter().map(|i| i.size).sum();
-            let hidden = picked.iter().filter(|i| !(self.limits.admits(i, self.now) && self.passes(i))).count();
-            let n = picked.len();
-            ui.label(RichText::new(l.size(total)).font(theme::bold(24.0)));
-            ui.label(
-                RichText::new(match (l, hidden) {
-                    (Lang::En, 0) => format!("in {} selected", l.things(n)),
-                    (Lang::En, h) => format!("in {} selected, {h} not shown right now", l.things(n)),
-                    (Lang::Hu, 0) => format!("{n} kijelölt elemben"),
-                    (Lang::Hu, h) => format!("{n} kijelölt elemben, ebből {h} most nem látszik"),
-                })
-                .size(16.0)
-                .color(p.quiet),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(theme::primary(p, l.t("Remove…", "Eltávolítás…"))).clicked() {
-                    self.dialog = Some(Dialog::Confirm);
-                }
-                if ui.add(Button::new(l.t("Clear selection", "Kijelölés törlése")).min_size(vec2(0.0, 38.0))).clicked()
-                {
-                    self.selected.clear();
-                }
-            });
-        });
-    }
-
-    fn find_view(&mut self, ui: &mut Ui) {
-        if !self.scanned {
-            self.welcome(ui);
-            return;
-        }
-        egui::Panel::bottom("footer")
-            .frame(egui::Frame::new().inner_margin(Margin { top: 10, ..Margin::ZERO }))
-            .show_separator_line(false)
-            .show(ui, |ui| self.footer(ui));
-        let found = self.listed();
-        self.sentence(ui, &found);
-        self.progress_line(ui);
-        let height = (ui.available_height() * 0.42).clamp(170.0, 420.0);
-        let mut limits = self.limits;
-        let clicked = ui
-            .allocate_ui_with_layout(vec2(ui.available_width(), height), Layout::top_down(Align::Min), |ui| {
-                map::show(
-                    ui,
-                    &self.items,
-                    |i| self.passes(i),
-                    |i| self.selected.contains(&i.path),
-                    &mut limits,
-                    self.now,
-                    self.settings.lang,
-                )
-            })
-            .inner;
-        self.limits = limits;
-        if let Some(i) = clicked {
-            let path = self.items[i].path.clone();
-            self.toggle(&path);
-            self.scroll_to = Some(path);
-        }
-        ui.add_space(2.0);
-        self.filters(ui);
-        self.list(ui, &found);
-    }
-
-    fn clean_view(&mut self, ui: &mut Ui) {
-        let p = Palette::of(ui.ctx());
-        let l = self.settings.lang;
-        if !self.asked_spots {
-            self.measure_spots(ui.ctx());
-        }
-        let total: u64 = self.ticked.iter().filter_map(|s| self.spots.get(s)).sum();
-        egui::Panel::bottom("clean-footer")
-            .frame(egui::Frame::new().inner_margin(Margin { top: 10, ..Margin::ZERO }))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(40.0);
-                    if let Some((text, _)) = &self.notice {
-                        ui.label(RichText::new(text).size(16.0));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let label = match l {
-                            Lang::En => format!("Clean up {}", l.size(total)),
-                            Lang::Hu => format!("{} felszabadítása", l.size(total)),
-                        };
-                        if ui.add_enabled(total > 0, theme::primary(p, label)).clicked() {
-                            self.dialog = Some(Dialog::ConfirmClean);
-                        }
-                    });
-                });
-            });
-        ui.label(
-            RichText::new(
-                l.t("Leftovers you can clear without missing them", "Maradványok, amik nem fognak hiányozni"),
-            )
-            .font(theme::semi(20.0)),
-        );
-        ui.add_space(4.0);
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            theme::sheet(p).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (n, spot) in Spot::ALL.into_iter().enumerate() {
-                    let (name, about) = l.spot(spot);
-                    let size = self.spots.get(&spot).copied();
-                    let on = self.ticked.contains(&spot);
-                    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::click());
-                    if r.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(6), p.floor.gamma_multiply(0.5));
-                    }
-                    if n > 0 {
-                        ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, p.line.gamma_multiply(0.6)));
-                    }
-                    tick(ui, p, Rect::from_min_size(rect.min, vec2(52.0, rect.height())), on, &r);
-                    focus_ring(ui, p, &r, rect);
-                    let x = rect.left() + 56.0;
-                    ui.painter().text(
-                        pos2(x, rect.center().y - 2.0),
-                        Align2::LEFT_BOTTOM,
-                        name,
-                        theme::semi(17.0),
-                        p.ink,
-                    );
-                    ui.painter().text(
-                        pos2(x, rect.center().y + 3.0),
-                        Align2::LEFT_TOP,
-                        about,
-                        theme::text(14.0),
-                        p.quiet,
-                    );
-                    let (text, colour) = match size {
-                        None => (l.t("Checking…", "Mérem…").to_string(), p.quiet),
-                        Some(0) => (l.t("Already clean", "Már tiszta").to_string(), p.quiet),
-                        Some(s) => (l.size(s), p.ink),
-                    };
-                    ui.painter().text(
-                        rect.right_center() - vec2(22.0, 0.0),
-                        Align2::RIGHT_CENTER,
-                        text,
-                        theme::semi(18.0),
-                        colour,
-                    );
-                    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, name));
-                    if r.clicked() {
-                        if on {
-                            self.ticked.remove(&spot)
-                        } else {
-                            self.ticked.insert(spot)
-                        };
-                    }
-                }
-            });
-        });
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
@@ -945,15 +505,13 @@ impl Dusty {
         let l = self.settings.lang;
         let modal = Modal::new(egui::Id::unique("dialog")).frame(
             egui::Frame::new()
-                .fill(p.sheet)
-                .stroke(Stroke::new(1.0, p.line))
-                .corner_radius(8)
-                .inner_margin(24)
+                .fill(p.panel)
+                .corner_radius(16)
+                .inner_margin(26)
                 .shadow(ctx.global_style().visuals.window_shadow),
         );
-        let title = |ui: &mut Ui, s: String| ui.label(RichText::new(s).font(theme::bold(22.0)));
+        let title = |ui: &mut Ui, s: String| ui.label(RichText::new(s).font(theme::black(22.0)));
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
-        let cancel = |ui: &mut Ui| ui.add(Button::new(l.t("Cancel", "Mégse")).min_size(vec2(0.0, 38.0))).clicked();
         match dialog {
             Dialog::Confirm => {
                 let picked = self.picked();
@@ -970,12 +528,12 @@ impl Dusty {
                         if !files.is_empty() {
                             ui.add_space(6.0);
                             ui.label(l.t("These go to the Recycle Bin, where you can still get them back:", "Ezek a Lomtárba kerülnek, ahonnan még visszahozhatók:"));
-                            files.iter().for_each(|i| brief(ui, p, l, i));
+                            files.iter().for_each(|i| brief(ui, l, i, self.now));
                         }
                         if !installed.is_empty() {
                             ui.add_space(6.0);
                             ui.label(l.t("These are installed. The next step opens the uninstaller for each one:", "Ezek telepítve vannak. A következő lépésben mindegyiknek megnyithatod az eltávolítóját:"));
-                            installed.iter().for_each(|i| brief(ui, p, l, i));
+                            installed.iter().for_each(|i| brief(ui, l, i, self.now));
                         }
                     });
                     ui.add_space(10.0);
@@ -986,7 +544,7 @@ impl Dusty {
                             _ => l.t("Move files, then uninstall", "Fájlok a Lomtárba, aztán eltávolítás"),
                         };
                         go = ui.add(theme::primary(p, label)).clicked();
-                        close |= cancel(ui);
+                        close |= cancel(ui, l);
                     });
                 });
                 if go {
@@ -1023,10 +581,10 @@ impl Dusty {
                         go = ui
                             .add(
                                 theme::destructive(p, l.t("Empty it for good", "Végleges ürítés"))
-                                    .min_size(vec2(0.0, 38.0)),
+                                    .min_size(vec2(0.0, 44.0)),
                             )
                             .clicked();
-                        close |= cancel(ui);
+                        close |= cancel(ui, l);
                     });
                 });
                 if go {
@@ -1063,7 +621,7 @@ impl Dusty {
                     ui.add_space(4.0);
                     for s in &spots {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(l.spot(*s).0).font(theme::semi(15.0)));
+                            ui.label(RichText::new(l.spot(*s).0).font(theme::bold(15.0)));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(l.size(self.spots.get(s).copied().unwrap_or(0)));
                             });
@@ -1074,10 +632,10 @@ impl Dusty {
                         go = ui
                             .add(
                                 theme::destructive(p, l.t("Clean up for good", "Végleges törlés"))
-                                    .min_size(vec2(0.0, 38.0)),
+                                    .min_size(vec2(0.0, 44.0)),
                             )
                             .clicked();
-                        close |= cancel(ui);
+                        close |= cancel(ui, l);
                     });
                 });
                 if go {
@@ -1101,7 +659,7 @@ impl Dusty {
                         ScrollArea::vertical().id_salt("failed").max_height(220.0).show(ui, |ui| {
                             for (item, why, sure) in &mut after.failed {
                                 ui.add_space(4.0);
-                                ui.label(RichText::new(shorten(&item.name, 56)).font(theme::semi(16.0)));
+                                ui.label(RichText::new(shorten(&item.name, 56)).font(theme::bold(16.0)));
                                 match why {
                                     Failure::TooBig => {
                                         ui.label(l.t("Too big for the Recycle Bin. It can only be deleted for good.", "Nem fér el a Lomtárban. Csak véglegesen törölhető."));
@@ -1138,7 +696,7 @@ impl Dusty {
                                     ui.vertical(|ui| {
                                         ui.set_width(300.0);
                                         ui.spacing_mut().item_spacing.y = 1.0;
-                                        ui.label(RichText::new(shorten(&item.name, 40)).font(theme::semi(16.0)));
+                                        ui.label(RichText::new(shorten(&item.name, 40)).font(theme::bold(16.0)));
                                         let (text, colour) = match state {
                                             None => (l.size(item.size), p.quiet),
                                             Some(Ok(())) if matches!(item.removal, crate::model::Removal::Open(_)) => (
@@ -1148,13 +706,13 @@ impl Dusty {
                                             Some(Ok(())) => (l.t("Opened. Follow its steps.", "Megnyitva. Kövesd a lépéseit.").into(), p.quiet),
                                             Some(Err(_)) => (
                                                 l.t("Couldn't open it. Uninstall it from Windows settings.", "Nem nyílt meg. Távolítsd el a Windows-beállításokban.").into(),
-                                                p.forgotten,
+                                                p.danger,
                                             ),
                                         };
                                         ui.label(RichText::new(text).size(14.0).color(colour));
                                     });
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.button(l.uninstall_label(item)).clicked() {
+                                        if ui.add(egui::Button::new(l.uninstall_label(item)).fill(p.room)).clicked() {
                                             *state = Some(if self.demo { Ok(()) } else { remove::open_uninstaller(item) });
                                         }
                                     });
@@ -1172,7 +730,7 @@ impl Dusty {
                     for item in &gone {
                         after.uninstall.retain(|(i, _)| i.path != item.path);
                         self.forget(item);
-                        self.notice = Some((freed(l, item.size), false));
+                        self.tell_freed(item.size);
                     }
                     if !gone.is_empty() {
                         self.refresh_drives();
@@ -1212,17 +770,33 @@ impl Dusty {
 impl eframe::App for Dusty {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let time = ctx.input(|i| i.time);
+        if self.opened == 0.0 {
+            self.opened = time;
+        }
         self.receive(&ctx);
+        if let Some(notice) = &mut self.notice {
+            notice.since.get_or_insert(time);
+        }
         let p = Palette::of(&ctx);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(p.floor).inner_margin(Margin { left: 22, right: 22, top: 14, bottom: 14 }))
+            .frame(egui::Frame::new().fill(p.room).inner_margin(Margin { left: 22, right: 22, top: 14, bottom: 14 }))
             .show(ui, |ui| {
                 self.header(ui);
                 ui.add_space(8.0);
-                let rest = ui.available_rect_before_wrap();
-                ui.scope_builder(UiBuilder::new().max_rect(rest), |ui| match self.view {
-                    View::Find => self.find_view(ui),
-                    View::Clean => self.clean_view(ui),
+                // A view that has just been opened settles into place.
+                let t = if self.dust.still { 1.0 } else { ((time - self.view_since) / 0.2).clamp(0.0, 1.0) as f32 };
+                let mut rest = ui.available_rect_before_wrap();
+                if t < 1.0 {
+                    rest = rest.translate(vec2(0.0, 10.0 * (1.0 - crate::blocks::arrive(t))));
+                    ctx.request_repaint();
+                }
+                ui.scope_builder(UiBuilder::new().max_rect(rest), |ui| {
+                    ui.set_opacity(t);
+                    match self.view {
+                        View::Find => self.find_view(ui),
+                        View::Clean => self.clean_view(ui),
+                    }
                 });
             });
         self.dialogs(&ctx);
@@ -1234,148 +808,5 @@ impl eframe::App for Dusty {
             self.settings.save();
             self.saved = self.settings.clone();
         }
-    }
-}
-
-struct Columns {
-    tick: Rect,
-    name: Rect,
-    kind: Rect,
-    used: Rect,
-    size: Rect,
-    open: Rect,
-}
-
-impl Columns {
-    fn of(row: Rect) -> Columns {
-        let at = |x0: f32, x1: f32| Rect::from_min_max(pos2(x0, row.top()), pos2(x1, row.bottom()));
-        let right = row.right();
-        let (open, size, used, kind) = (right - 52.0, right - 150.0, right - 390.0, right - 570.0);
-        Columns {
-            tick: at(row.left(), row.left() + 48.0),
-            name: at(row.left() + 50.0, kind - 16.0),
-            kind: at(kind, used - 12.0),
-            used: at(used, size - 8.0),
-            size: at(size, open - 8.0),
-            open: at(open, right - 8.0),
-        }
-    }
-}
-
-fn freed(l: Lang, bytes: u64) -> String {
-    let size = l.size(bytes);
-    match l {
-        Lang::En => format!("{size} freed."),
-        Lang::Hu => format!("{size} felszabadult."),
-    }
-}
-
-/// One line in a confirmation.
-fn brief(ui: &mut Ui, p: &Palette, l: Lang, item: &Item) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(shorten(&item.name, 46)).font(theme::semi(15.0)))
-            .on_hover_text(item.path.display().to_string());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(12.0);
-            ui.label(l.size(item.size));
-            ui.label(RichText::new(l.ago(item.idle_days(now()))).color(p.quiet));
-        });
-    });
-}
-
-/// Keeps both ends of a long path.
-fn middle(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    if n <= max || max < 12 {
-        return s.to_string();
-    }
-    let head = max / 3;
-    let tail = max - head - 1;
-    format!("{}…{}", s.chars().take(head).collect::<String>(), s.chars().skip(n - tail).collect::<String>())
-}
-
-fn tick(ui: &Ui, p: &Palette, cell: Rect, on: bool, r: &egui::Response) {
-    let rect = Rect::from_center_size(cell.center(), vec2(18.0, 18.0));
-    let round = CornerRadius::same(4);
-    if on {
-        ui.painter().rect_filled(rect, round, p.action);
-        let c = rect.center();
-        ui.painter()
-            .line(vec![c + vec2(-4.5, 0.5), c + vec2(-1.2, 3.8), c + vec2(4.8, -3.4)], Stroke::new(2.2, p.on_action));
-    } else {
-        let colour = if r.hovered() { p.action } else { p.quiet };
-        ui.painter().rect_stroke(rect, round, Stroke::new(1.5, colour), StrokeKind::Inside);
-    }
-}
-
-fn focus_ring(ui: &Ui, p: &Palette, r: &egui::Response, rect: Rect) {
-    if r.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(2.0),
-            CornerRadius::same(4),
-            Stroke::new(2.0, p.action),
-            StrokeKind::Inside,
-        );
-    }
-}
-
-fn arrow(ui: &Ui, c: egui::Pos2, down: bool, p: &Palette) {
-    let d = if down { 2.0 } else { -2.0 };
-    ui.painter().line(vec![c + vec2(-4.0, -d), c + vec2(0.0, d), c + vec2(4.0, -d)], Stroke::new(1.8, p.ink));
-}
-
-fn folder_icon(ui: &Ui, c: egui::Pos2, colour: egui::Color32) {
-    let s = Stroke::new(1.5, colour);
-    let pts = [(-8.0, 6.0), (-8.0, -6.0), (-2.5, -6.0), (-0.5, -3.5), (8.0, -3.5), (8.0, 6.0), (-8.0, 6.0)];
-    ui.painter().line(pts.iter().map(|(x, y)| c + vec2(*x, *y)).collect(), s);
-}
-
-fn chip(ui: &mut Ui, p: &Palette, label: &str, on: bool) -> bool {
-    let text = RichText::new(label).font(theme::semi(14.0)).color(if on { p.on_action } else { p.ink });
-    let r = ui.add(Button::new(text).fill(if on { p.action } else { p.sheet }));
-    r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, label));
-    r.clicked()
-}
-
-/// A drive to look in, drawn as a wide bar that shows how full it is.
-fn drive_row(ui: &mut Ui, p: &Palette, l: Lang, d: &Drive, on: bool) -> bool {
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::click());
-    ui.painter().rect_filled(rect, CornerRadius::same(6), p.sheet);
-    let edge = if on { Stroke::new(2.0, p.action) } else { Stroke::new(1.0, p.line) };
-    ui.painter().rect_stroke(rect, CornerRadius::same(6), edge, StrokeKind::Inside);
-    tick(ui, p, Rect::from_min_size(rect.min, vec2(48.0, rect.height())), on, &r);
-    let name = if d.label.is_empty() { d.short() } else { format!("{}  {}", d.short(), d.label) };
-    ui.painter().text(rect.min + vec2(52.0, 25.0), Align2::LEFT_CENTER, &name, theme::semi(17.0), p.ink);
-    let room = match l {
-        Lang::En => format!("{} free of {}", l.size(d.free), l.size(d.total)),
-        Lang::Hu => format!("{} szabad, összesen {}", l.size(d.free), l.size(d.total)),
-    };
-    ui.painter().text(
-        pos2(rect.right() - 18.0, rect.top() + 25.0),
-        Align2::RIGHT_CENTER,
-        room,
-        theme::text(15.0),
-        p.quiet,
-    );
-    let bar = Rect::from_min_max(
-        pos2(rect.left() + 52.0, rect.bottom() - 24.0),
-        pos2(rect.right() - 18.0, rect.bottom() - 14.0),
-    );
-    theme::gauge(ui.painter(), bar, 1.0 - d.free as f32 / d.total.max(1) as f32, p, p.floor);
-    focus_ring(ui, p, &r, rect);
-    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, &name));
-    r.clicked()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn long_paths_keep_both_ends() {
-        let s = middle(r"C:\Users\someone\very\long\folder\name\that\goes\on\file.iso", 30);
-        assert_eq!(s.chars().count(), 30);
-        assert!(s.starts_with(r"C:\Users") && s.ends_with("file.iso"));
-        assert_eq!(middle("short", 30), "short");
     }
 }
