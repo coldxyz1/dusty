@@ -45,4 +45,13 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist | ForEach-Object FullName) --title "Dusty $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file docs/release-notes.md
+        run: |
+          $files = Get-ChildItem dist | ForEach-Object FullName
+          # Publishing on github.com makes the release first. Then only the files are missing.
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME $files --clobber
+          } else {
+            gh release create $env:GITHUB_REF_NAME $files --title "Dusty $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file docs/release-notes.md
+          }
+          exit $LASTEXITCODE
