@@ -6,15 +6,15 @@ Dusty finds the big games and files you haven't touched in ages, and helps you r
 
 **[Download Dusty for Windows](https://github.com/coldxyz1/dusty/releases/latest)** (Windows 10 or 11, 64-bit)
 
-![Dusty showing games and files by size and by when they were last used](docs/find.png)
+![Blocks for games and files, each as large as the space it takes, with dust on the ones that were not used for long](docs/find.png)
 
 *Magyarul: a Dusty megkeresi a nagy játékokat és fájlokat, amiket régóta nem használsz, és segít biztonságosan eltávolítani őket. A felület magyarul is elérhető. [Letöltés](https://github.com/coldxyz1/dusty/releases/latest)*
 
 ## How it works
 
-Everything it finds goes on a map: bigger things sit higher, and things you haven't used for longer sit further right. The pink corner is the filter. Drag it to decide what counts as big and what counts as forgotten.
+Every block is a game, program or file, as large as the space it takes. The longer you haven't used it, the more dust it has gathered. Two sliders decide what counts as big and what counts as forgotten.
 
-Tick what you want gone, then choose **Remove**:
+Click what you want gone, then choose **Remove**:
 
 - **Files and loose folders** go to the Recycle Bin. If something is too big for the bin, Dusty says so and asks again before deleting it for good.
 - **Installed games and programs** are never just deleted. Dusty opens Steam's uninstall window, the program's own uninstaller, or the launcher it came from.
@@ -23,7 +23,7 @@ The space comes back when you empty the Recycle Bin, which you can do from the a
 
 **Quick clean** clears leftovers that programs rebuild by themselves: temporary files, browser and shader caches, developer package caches, crash reports and the Recycle Bin.
 
-![Quick clean](docs/clean.png)
+![Quick clean, with a bar behind each row that shows how much is in it](docs/clean.png)
 
 ## How it knows when you last used something
 
@@ -47,12 +47,16 @@ Dusty also leaves out loose parts of programs, such as `.dll` files, and folders
 
 It doesn't look inside AppData except for the caches in Quick clean. It needs no administrator rights and never connects to the internet.
 
+## If you prefer less movement
+
+Turn off **Animation effects** in Windows (Settings, Accessibility, Visual effects) and Dusty keeps still too.
+
 ## Windows may warn you
 
 The `.exe` isn't signed, so SmartScreen may say "Windows protected your PC" the first time. Choose **More info**, then **Run anyway**. To check your download, compare it with `SHA256SUMS.txt` in the release:
 
 ```powershell
-Get-FileHash .\dusty-1.0.0-windows-x64.exe
+Get-FileHash .\dusty-1.0.1-windows-x64.exe
 ```
 
 ## Build it yourself
@@ -79,4 +83,4 @@ cargo run --release -- --report found.tsv
 
 ## License
 
-[MIT](LICENSE). The typeface is [Familjen Grotesk](https://github.com/Familjen-Sthlm/Familjen-Grotesk), under the [SIL Open Font License](assets/fonts/OFL.txt).
+[MIT](LICENSE). The typeface is [Gabarito](https://github.com/naipefoundry/gabarito), under the [SIL Open Font License](assets/fonts/OFL.txt).

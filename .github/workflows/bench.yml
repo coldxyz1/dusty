@@ -3,25 +3,33 @@ on:
   push:
     branches: [redesign]
 jobs:
-  compare:
+  build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
       - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --locked
       - run: cargo +stable build --release --locked
-      - run: |
-          git worktree add ..\old v1.0.0
-          cd ..\old
-          cargo +stable build --release --locked
-      - name: Compare
-        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with: { name: new, path: target/release/dusty.exe }
+  cold:
+    needs: build
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        threads: ["old", "4", "6", "16", "32", "64", "128"]
+        copy: [1, 2]
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: new, path: . }
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          function run($exe, $out) { (Measure-Command { Start-Process $exe -ArgumentList '--report', $out, '--in', 'C:\' -Wait }).TotalSeconds }
-          $new = "$pwd\target\release\dusty.exe"; $old = "$pwd\..\old\target\release\dusty.exe"
-          "cores: $env:NUMBER_OF_PROCESSORS"
-          "first run after boot, new: {0:n2}" -f (run $new new.tsv)
-          "first, old: {0:n2}" -f (run $old old.tsv)
-          foreach ($i in 1..4) { "old {0:n2}  new {1:n2}" -f (run $old old.tsv), (run $new new.tsv) }
-          "rows old $((Get-Content old.tsv).Count) new $((Get-Content new.tsv).Count)"
-          Compare-Object (Get-Content old.tsv) (Get-Content new.tsv) | Select-Object -First 20 | Format-Table -AutoSize -Wrap
+          if ("${{ matrix.threads }}" -eq "old") {
+            gh release download v1.0.0 -R coldxyz1/dusty -p "*.exe" -O old.exe
+            $exe = "old.exe"
+          } else { $exe = "dusty.exe"; $env:DUSTY_THREADS = "${{ matrix.threads }}" }
+          function run { (Measure-Command { Start-Process $exe -ArgumentList '--report', 'o.tsv', '--in', 'C:\' -Wait }).TotalSeconds }
+          "RESULT ${{ matrix.threads }} cold {0:n1} warm {1:n2} {2:n2} rows $((Get-Content o.tsv).Count)" -f (run), (run), (run)

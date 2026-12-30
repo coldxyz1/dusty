@@ -1,7 +1,7 @@
 //! The few choices worth keeping between runs.
 
+use crate::filter::{Limits, SIZES, SPANS};
 use crate::i18n::Lang;
-use crate::map::{Limits, SIZES, SPANS};
 use crate::model::GB;
 use std::path::PathBuf;
 

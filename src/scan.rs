@@ -49,8 +49,11 @@ pub fn start(roots: Vec<PathBuf>, wake: impl Fn() + Send + Sync + 'static) -> Sc
     Scan { progress, events }
 }
 
-/// Reading folders is mostly waiting for the drive, so a few more threads than cores pay off.
+/// Reading folders is mostly waiting for the drive, and drives answer many questions at once.
 fn threads() -> usize {
+    if let Some(n) = std::env::var("DUSTY_THREADS").ok().and_then(|n| n.parse().ok()) {
+        return n;
+    }
     std::thread::available_parallelism().map_or(4, |n| n.get()).max(4) * 3 / 2
 }
 

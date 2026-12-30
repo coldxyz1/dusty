@@ -3,12 +3,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod blocks;
 mod clean;
 mod demo;
+mod dust;
+mod filter;
 mod folder;
 mod guard;
 mod i18n;
-mod map;
 mod model;
 mod platform;
 mod remove;
@@ -18,6 +20,8 @@ mod sources;
 mod theme;
 mod usage;
 mod vdf;
+mod views;
+mod widgets;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -37,8 +41,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Dusty")
-            .with_inner_size([1180.0, 800.0])
-            .with_min_inner_size([940.0, 600.0])
+            .with_inner_size([1240.0, 820.0])
+            .with_min_inner_size([1000.0, 640.0])
             .with_icon(icon),
         ..Default::default()
     };
@@ -61,7 +65,7 @@ fn main() -> eframe::Result {
 fn photograph(ctx: &egui::Context, file: String) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        for _ in 0..12 {
+        for _ in 0..18 {
             std::thread::sleep(std::time::Duration::from_millis(120));
             ctx.request_repaint();
         }

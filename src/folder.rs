@@ -73,8 +73,8 @@ impl Folder {
             .iter()
             .any(|e| equals(name, e));
         } else {
-            self.engine_file |= ends_with(name, "pck")
-                || ["data.win", "game.rgss3a", "game.rgss2a"].iter().any(|e| equals(name, e));
+            self.engine_file |=
+                ends_with(name, "pck") || ["data.win", "game.rgss3a", "game.rgss2a"].iter().any(|e| equals(name, e));
         }
         if size >= MIN_SIZE {
             self.big.push(BigFile { name: os(), size, used: changed.max(sane(dates.read)) });
@@ -254,7 +254,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         // More than fits in one batch.
         for i in 0..3000 {
-            std::fs::write(tmp.path().join(format!("a file with quite a long name, number {i}.txt")), b"12345").unwrap();
+            std::fs::write(tmp.path().join(format!("a file with quite a long name, number {i}.txt")), b"12345")
+                .unwrap();
         }
         std::fs::write(tmp.path().join("Játék.exe"), b"x").unwrap();
         std::fs::create_dir(tmp.path().join("Mappa")).unwrap();

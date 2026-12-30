@@ -80,17 +80,27 @@ impl Lang {
         text!(self, format!("{n} {en} ago"), format!("{n} {hu}"))
     }
 
-    /// The choices in "…last used [over 6 months ago]".
+    /// The choices after "Untouched for".
     pub fn span(self, days: u32) -> &'static str {
         match days {
-            0 => self.t("at any time", "bármikor"),
-            30 => self.t("over a month ago", "több mint 1 hónapja"),
-            90 => self.t("over 3 months ago", "több mint 3 hónapja"),
-            180 => self.t("over 6 months ago", "több mint 6 hónapja"),
-            365 => self.t("over a year ago", "több mint 1 éve"),
-            730 => self.t("over 2 years ago", "több mint 2 éve"),
-            _ => self.t("over 3 years ago", "több mint 3 éve"),
+            0 => self.t("any time", "mindegy, mióta"),
+            30 => self.t("a month", "1 hónapja"),
+            90 => self.t("3 months", "3 hónapja"),
+            180 => self.t("6 months", "6 hónapja"),
+            365 => self.t("a year", "1 éve"),
+            730 => self.t("2 years", "2 éve"),
+            _ => self.t("3 years", "3 éve"),
         }
+    }
+
+    /// "3.1 seconds"
+    pub fn seconds(self, s: f32) -> String {
+        let n = if s < 9.95 { format!("{s:.1}") } else { format!("{s:.0}") };
+        text!(self, format!("{n} seconds"), format!("{} másodperc", n.replace('.', ",")))
+    }
+
+    pub fn smaller(self, n: usize) -> String {
+        text!(self, format!("{} smaller", self.count(n as u64)), format!("{} kisebb", self.count(n as u64)))
     }
 
     pub fn things(self, n: usize) -> String {

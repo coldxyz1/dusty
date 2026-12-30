@@ -26,6 +26,21 @@ pub fn spot_size(s: Spot) -> u64 {
     }
 }
 
+/// A crowded drive, for checking that the blocks cope.
+pub fn crowd() -> Vec<Item> {
+    let mut all = items();
+    for n in 0..900u32 {
+        let r = |k: u32| crate::dust::random(n * 9 + k);
+        let mut item = all[(r(1) * 23.0) as usize].clone();
+        item.name = format!("{} {n}", item.name);
+        item.path.push(format!("{n}"));
+        item.size = (r(2).powi(5) * 60.0 * GB as f32) as u64 + 100 * MB;
+        item.last_used = now() - (r(3) * 1600.0 * 86_400.0) as i64;
+        all.push(item);
+    }
+    all
+}
+
 /// Name, folder, size in MB, days idle, evidence, kind, and where it came from.
 type Row = (&'static str, &'static str, u64, i64, Evidence, Kind, (Option<&'static str>, Removal));
 
