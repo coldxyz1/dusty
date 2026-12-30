@@ -1,0 +1,27 @@
+name: Speed
+on:
+  push:
+    branches: [redesign]
+jobs:
+  compare:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --release --locked
+      - run: |
+          git worktree add ..\old v1.0.0
+          cd ..\old
+          cargo +stable build --release --locked
+      - name: Compare
+        shell: pwsh
+        run: |
+          function run($exe, $out) { (Measure-Command { Start-Process $exe -ArgumentList '--report', $out, '--in', 'C:\' -Wait }).TotalSeconds }
+          $new = "$pwd\target\release\dusty.exe"; $old = "$pwd\..\old\target\release\dusty.exe"
+          "cores: $env:NUMBER_OF_PROCESSORS"
+          "first run after boot, new: {0:n2}" -f (run $new new.tsv)
+          "first, old: {0:n2}" -f (run $old old.tsv)
+          foreach ($i in 1..4) { "old {0:n2}  new {1:n2}" -f (run $old old.tsv), (run $new new.tsv) }
+          "rows old $((Get-Content old.tsv).Count) new $((Get-Content new.tsv).Count)"
+          Compare-Object (Get-Content old.tsv) (Get-Content new.tsv) | Select-Object -First 20 | Format-Table -AutoSize -Wrap

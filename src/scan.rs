@@ -1,13 +1,12 @@
 //! Walks the chosen drives and reports what is big, with the best "last used" date it can find.
 
+use crate::folder::Folder;
 use crate::guard::{Guard, norm};
-use crate::model::{Evidence, Item, Kind, MIN_SIZE, Removal, now, unix};
-use crate::platform::skip_file;
+use crate::model::{Evidence, Item, Kind, MIN_SIZE, Removal, now};
 use crate::sources::{self, Found};
 use crate::usage::Usage;
 use rayon::prelude::*;
 use std::collections::HashSet;
-use std::fs::{DirEntry, Metadata};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -38,7 +37,7 @@ pub fn start(roots: Vec<PathBuf>, wake: impl Fn() + Send + Sync + 'static) -> Sc
     let shared = progress.clone();
     std::thread::spawn(move || {
         // Folders nest deeper than the default worker stack likes.
-        let pool = rayon::ThreadPoolBuilder::new().stack_size(16 << 20).build();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads()).stack_size(16 << 20).build();
         let job = || Walker::new(&shared, &tx, &wake).run(&roots);
         match pool {
             Ok(pool) => pool.install(job),
@@ -50,12 +49,42 @@ pub fn start(roots: Vec<PathBuf>, wake: impl Fn() + Send + Sync + 'static) -> Sc
     Scan { progress, events }
 }
 
+/// Reading folders is mostly waiting for the drive, so a few more threads than cores pay off.
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).max(4) * 3 / 2
+}
+
 struct Walker<'a> {
     progress: &'a Progress,
     tx: &'a Sender<Event>,
     wake: &'a (dyn Fn() + Send + Sync),
     now: i64,
     guard: Guard,
+    claimed: Claimed,
+    usage: Usage,
+}
+
+/// Folders of installed things.
+#[derive(Default)]
+struct Claimed {
+    paths: HashSet<String>,
+    /// Just their last parts. Most folders aren't claimed, and this rules them out cheaply.
+    names: HashSet<String>,
+}
+
+impl Claimed {
+    fn new<'a>(paths: impl Iterator<Item = &'a Path>) -> Claimed {
+        let mut out = Claimed::default();
+        for p in paths {
+            out.names.insert(file_name(p).to_lowercase());
+            out.paths.insert(norm(p));
+        }
+        out
+    }
+
+    fn holds(&self, dir: &Path) -> bool {
+        self.names.contains(&file_name(dir).to_lowercase()) && self.paths.contains(&norm(dir))
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -70,23 +99,28 @@ impl Measure {
     }
 }
 
-struct Listing {
-    dirs: Vec<PathBuf>,
-    files: Vec<(DirEntry, Metadata)>,
-}
-
 impl Walker<'_> {
     fn new<'a>(progress: &'a Progress, tx: &'a Sender<Event>, wake: &'a (dyn Fn() + Send + Sync)) -> Walker<'a> {
-        Walker { progress, tx, wake, now: now(), guard: Guard::system() }
+        Walker {
+            progress,
+            tx,
+            wake,
+            now: now(),
+            guard: Guard::system(),
+            claimed: Claimed::default(),
+            usage: Usage::load(),
+        }
     }
 
-    fn run(&self, roots: &[PathBuf]) {
+    fn run(mut self, roots: &[PathBuf]) {
         let mut installed = sources::installed();
-        installed.retain(|f| roots.iter().any(|r| crate::guard::within(&norm(&f.path), &root_key(r))));
-        let claimed: HashSet<String> = installed.iter().map(|f| norm(&f.path)).collect();
-        let usage = Usage::load();
-        installed.into_par_iter().for_each(|f| self.report_installed(f, &claimed, &usage));
-        roots.par_iter().for_each(|root| self.walk(root, true, &claimed, &usage));
+        installed.retain(|f| roots.iter().any(|r| crate::guard::within(&norm(&f.path), &norm(r))));
+        self.claimed = Claimed::new(installed.iter().map(|f| f.path.as_path()));
+        let this = &self;
+        rayon::join(
+            || installed.into_par_iter().for_each(|f| this.report_installed(f)),
+            || roots.par_iter().for_each(|root| this.walk(root, true)),
+        );
     }
 
     fn stopped(&self) -> bool {
@@ -100,14 +134,12 @@ impl Walker<'_> {
         }
     }
 
-    fn report_installed(&self, f: Found, claimed: &HashSet<String>, usage: &Usage) {
-        let measured = if f.size.is_some() && f.used.is_some() {
-            Measure::default()
-        } else {
-            self.measure(&f.path, &norm(&f.path), claimed)
-        };
-        let kind = f.kind.unwrap_or_else(|| if looks_like_game(&f.path) { Kind::Game } else { Kind::App });
-        let (last_used, evidence) = f.used.unwrap_or_else(|| self.last_used(&f.path, measured, usage));
+    fn report_installed(&self, f: Found) {
+        let known = f.size.is_some() && f.used.is_some();
+        let folder = if known { Folder::default() } else { self.read(&f.path) };
+        let kind = f.kind.unwrap_or_else(|| if is_game(&f.path, &folder) { Kind::Game } else { Kind::App });
+        let measured = if known { Measure::default() } else { self.measure(&f.path, folder) };
+        let (last_used, evidence) = f.used.unwrap_or_else(|| self.last_used(&f.path, measured));
         self.report(Item {
             name: f.name,
             path: f.path,
@@ -123,87 +155,60 @@ impl Walker<'_> {
 
     /// The later of "last started" and "newest file". Each can miss a session the other saw, and
     /// calling something forgotten when it isn't is the worse mistake.
-    fn last_used(&self, dir: &Path, m: Measure, usage: &Usage) -> (i64, Evidence) {
-        match usage.last_start_in(dir) {
+    fn last_used(&self, dir: &Path, m: Measure) -> (i64, Evidence) {
+        match self.usage.last_start_in(dir) {
             Some(t) if t >= m.newest => (t.min(self.now), Evidence::Launched),
             _ => (m.newest, Evidence::FileDates),
         }
     }
 
-    fn list(&self, dir: &Path) -> Listing {
-        let mut out = Listing { dirs: Vec::new(), files: Vec::new() };
-        if let Ok(mut place) = self.progress.place.try_lock() {
+    fn read(&self, dir: &Path) -> Folder {
+        let folder = Folder::read(dir, self.now);
+        let before = self.progress.files.fetch_add(folder.files, Relaxed);
+        // The window shows ten places a second at most. Writing down each one would be a waste.
+        if before / 512 != (before + folder.files) / 512
+            && let Ok(mut place) = self.progress.place.try_lock()
+        {
             *place = dir.to_string_lossy().into_owned();
         }
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            // Links and junctions are never followed: they'd count things twice, or loop.
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() {
-                out.dirs.push(entry.path());
-            } else if kind.is_file()
-                && let Ok(meta) = entry.metadata()
-                && !skip_file(&meta)
-            {
-                out.files.push((entry, meta));
-            }
-        }
-        self.progress.files.fetch_add(out.files.len() as u64, Relaxed);
-        out
+        folder
     }
 
-    /// Adds up a folder, leaving out other installed things that happen to live inside it
-    /// (Steam's own folder usually holds the games).
-    fn measure(&self, dir: &Path, own: &str, claimed: &HashSet<String>) -> Measure {
+    /// Adds up a folder that has just been read, leaving out other installed things that happen to
+    /// live inside it (Steam's own folder usually holds the games).
+    fn measure(&self, dir: &Path, folder: Folder) -> Measure {
         if self.stopped() {
             return Measure::default();
         }
-        let listing = self.list(dir);
-        let here = listing.files.iter().fold(Measure::default(), |m, (entry, meta)| {
-            let program = entry.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".exe");
-            m.plus(Measure { bytes: size_on_disk(meta), newest: self.file_date(meta, program) })
-        });
-        listing
+        folder
             .dirs
-            .par_iter()
-            .filter(|d| {
-                let key = norm(d);
-                key == own || !claimed.contains(&key)
-            })
-            .map(|d| self.measure(d, own, claimed))
+            .into_par_iter()
+            .map(|name| dir.join(name))
+            .filter(|d| !self.claimed.holds(d))
+            .map(|d| self.measure(&d, self.read(&d)))
             .reduce(Measure::default, Measure::plus)
-            .plus(here)
+            .plus(Measure { bytes: folder.bytes, newest: folder.newest })
     }
 
-    /// Newest of changed, created and (if `opened`) last read. Dates in the future are ignored.
-    fn file_date(&self, meta: &Metadata, opened: bool) -> i64 {
-        let read = if opened { meta.accessed().ok() } else { None };
-        [meta.modified().ok(), meta.created().ok(), read]
-            .into_iter()
-            .flatten()
-            .map(unix)
-            .filter(|t| *t <= self.now)
-            .max()
-            .unwrap_or(0)
-    }
-
-    fn walk(&self, dir: &Path, top: bool, claimed: &HashSet<String>, usage: &Usage) {
-        if self.stopped() || (!top && claimed.contains(&norm(dir))) {
+    fn walk(&self, dir: &Path, top: bool) {
+        if self.stopped() || (!top && self.claimed.holds(dir)) {
             return;
         }
+        let folder = self.read(dir);
         // A game or program that nothing knows how to uninstall is offered whole, or not at all:
         // deleting single files out of it would only break it.
-        let whole = if top || is_catch_all(dir) || !self.guard.allows(dir) {
+        let whole = if top {
             None
-        } else if looks_like_game(dir) {
+        } else if is_game(dir, &folder) {
             Some(Kind::Game)
-        } else if looks_like_toolkit(dir) {
+        } else if is_toolkit(dir, &folder, self.now) {
             Some(Kind::App)
         } else {
             None
         };
-        if let Some(kind) = whole {
-            let m = self.measure(dir, &norm(dir), claimed);
-            let (last_used, evidence) = self.last_used(dir, m, usage);
+        if let Some(kind) = whole.filter(|_| !is_catch_all(dir) && self.guard.allows(dir)) {
+            let m = self.measure(dir, folder);
+            let (last_used, evidence) = self.last_used(dir, m);
             self.report(Item {
                 name: file_name(dir),
                 path: dir.to_path_buf(),
@@ -217,52 +222,33 @@ impl Walker<'_> {
             });
             return;
         }
-        let listing = self.list(dir);
-        let beside_libraries =
-            listing.files.iter().any(|(e, _)| has_extension(&e.file_name().to_string_lossy(), &["dll"]));
-        for (entry, meta) in &listing.files {
-            let size = size_on_disk(meta);
-            if size >= MIN_SIZE {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if is_program_part(&name, beside_libraries) {
-                    continue;
-                }
+        for file in folder.big {
+            let name = file.name.to_string_lossy().into_owned();
+            if !is_program_part(&name, folder.has_library) {
                 self.report(Item {
                     kind: Kind::of_file(&name),
                     name,
-                    path: entry.path(),
+                    path: dir.join(&file.name),
                     is_dir: false,
-                    size,
-                    last_used: self.file_date(meta, true),
+                    size: file.size,
+                    last_used: file.used,
                     evidence: Evidence::FileDates,
                     store: None,
                     removal: Removal::Trash,
                 });
             }
         }
-        listing.dirs.par_iter().filter(|d| !is_off_limits(d)).for_each(|d| self.walk(d, false, claimed, usage));
+        folder
+            .dirs
+            .into_par_iter()
+            .map(|name| dir.join(name))
+            .filter(|d| !is_off_limits(d))
+            .for_each(|d| self.walk(&d, false));
     }
-}
-
-/// `C:\` normalises to `c:`, which is what everything on the drive starts with.
-fn root_key(root: &Path) -> String {
-    norm(root)
 }
 
 fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
-}
-
-#[cfg(windows)]
-fn size_on_disk(meta: &Metadata) -> u64 {
-    meta.len()
-}
-
-/// Sparse files claim far more than they use.
-#[cfg(not(windows))]
-fn size_on_disk(meta: &Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    meta.len().min(meta.blocks() * 512)
 }
 
 /// Folders that belong to Windows, to installed programs, or to version control. Installed
@@ -323,43 +309,20 @@ fn is_catch_all(dir: &Path) -> bool {
 }
 
 /// Unpacked developer tools and the like: a `lib` folder beside a `bin` folder with programs in it.
-fn looks_like_toolkit(dir: &Path) -> bool {
-    dir.join("lib").is_dir()
-        && std::fs::read_dir(dir.join("bin"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| has_extension(&e.file_name().to_string_lossy(), &["exe"]))
+fn is_toolkit(dir: &Path, folder: &Folder, now: i64) -> bool {
+    folder.has_dir("lib") && folder.has_dir("bin") && !Folder::read(&dir.join("bin"), now).programs.is_empty()
 }
 
 /// Recognises a game folder that no launcher knows about by the engine files next to its program.
-fn looks_like_game(dir: &Path) -> bool {
-    let (mut programs, mut data_dirs) = (Vec::new(), Vec::new());
-    let (mut marker, mut engine) = (false, false);
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if let Some(stem) = name.strip_suffix(".exe") {
-            programs.push(stem.to_string());
-        } else if let Some(stem) = name.strip_suffix("_data") {
-            data_dirs.push(stem.to_string());
-        } else if name == "engine" {
-            engine = entry.path().join("Binaries").is_dir();
-        }
-        marker |= matches!(
-            name.as_str(),
-            "unityplayer.dll"
-                | "gameassembly.dll"
-                | "steam_api.dll"
-                | "steam_api64.dll"
-                | "bink2w64.dll"
-                | "binkw32.dll"
-                | "renpy"
-                | "data.win"
-                | "game.rgss3a"
-                | "game.rgss2a"
-        ) || name.ends_with(".pck");
-    }
-    !programs.is_empty() && (marker || engine || data_dirs.iter().any(|d| programs.contains(d)))
+fn is_game(dir: &Path, folder: &Folder) -> bool {
+    !folder.programs.is_empty()
+        && (folder.engine_file
+            || folder.has_dir("renpy")
+            || folder.dirs.iter().any(|d| {
+                let d = d.to_string_lossy().to_lowercase();
+                d.strip_suffix("_data").is_some_and(|stem| folder.programs.iter().any(|p| p == stem))
+            })
+            || (folder.has_dir("engine") && dir.join("Engine").join("Binaries").is_dir()))
 }
 
 #[cfg(test)]
@@ -463,9 +426,9 @@ mod tests {
         for f in ["tool.exe", "readme.txt", "library.dll"] {
             std::fs::write(tmp.path().join(f), "x").unwrap();
         }
-        assert!(!looks_like_game(tmp.path()));
+        assert!(!is_game(tmp.path(), &Folder::read(tmp.path(), now())));
         std::fs::create_dir(tmp.path().join("tool_Data")).unwrap();
-        assert!(looks_like_game(tmp.path()));
+        assert!(is_game(tmp.path(), &Folder::read(tmp.path(), now())));
     }
 
     #[test]

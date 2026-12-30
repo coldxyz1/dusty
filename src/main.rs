@@ -5,6 +5,7 @@
 mod app;
 mod clean;
 mod demo;
+mod folder;
 mod guard;
 mod i18n;
 mod map;

@@ -40,7 +40,6 @@ pub fn drives() -> Vec<Drive> {
 mod imp {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     use windows_sys::Win32::UI::Shell::{SHEmptyRecycleBinW, SHQUERYRBINFO, SHQueryRecycleBinW, ShellExecuteW};
 
@@ -55,19 +54,19 @@ mod imp {
         unsafe { GetDriveTypeW(w.as_ptr()) == DRIVE_FIXED }
     }
 
-    /// Online-only cloud files take no local space, and system files aren't the user's to delete.
-    pub fn skip_file(meta: &std::fs::Metadata) -> bool {
-        const SYSTEM: u32 = 0x4;
-        const OFFLINE: u32 = 0x1000;
-        const RECALL_ON_OPEN: u32 = 0x4_0000;
-        const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
-        meta.file_attributes() & (SYSTEM | OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
-    }
-
     pub fn prefers_hungarian() -> bool {
         // SAFETY: takes no arguments and only reads a setting.
         let lang = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
         lang & 0x3ff == 0x0e
+    }
+
+    /// Whether "Animation effects" is switched off in Windows.
+    pub fn prefers_still() -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+        let mut on: i32 = 1;
+        // SAFETY: this query writes one BOOL to the pointer it's given.
+        let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+        ok != 0 && on == 0
     }
 
     /// Opens a file, program or link the way Explorer would, including any admin prompt.
@@ -118,12 +117,12 @@ mod imp {
         !["/boot", "/snap", "/etc", "/run"].iter().any(|p| root.starts_with(p))
     }
 
-    pub fn skip_file(_meta: &std::fs::Metadata) -> bool {
-        false
-    }
-
     pub fn prefers_hungarian() -> bool {
         std::env::var("LANG").is_ok_and(|l| l.starts_with("hu"))
+    }
+
+    pub fn prefers_still() -> bool {
+        false
     }
 
     pub fn shell_open(target: &str, _args: &str) -> Result<(), String> {
