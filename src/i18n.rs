@@ -83,7 +83,7 @@ impl Lang {
     /// The choices after "Untouched for".
     pub fn span(self, days: u32) -> &'static str {
         match days {
-            0 => self.t("any time", "mindegy, mióta"),
+            0 => self.t("any time", "bármikor"),
             30 => self.t("a month", "1 hónapja"),
             90 => self.t("3 months", "3 hónapja"),
             180 => self.t("6 months", "6 hónapja"),
@@ -104,7 +104,7 @@ impl Lang {
     }
 
     pub fn things(self, n: usize) -> String {
-        text!(self, format!("{n} {}", if n == 1 { "thing" } else { "things" }), format!("{n} elem"))
+        text!(self, format!("{n} {}", if n == 1 { "item" } else { "items" }), format!("{n} elem"))
     }
 
     pub fn kind(self, k: Kind) -> &'static str {

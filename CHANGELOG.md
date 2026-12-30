@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 (2026-12-30)
+
+- Redesigned the drive picker, disk map, cleanup panel and review dialogs in English and Hungarian, with light and dark themes.
+- Added disk usage figures to the drive cards and a category breakdown to the filtered disk map.
+- Matched icons across the map, file list and review dialogs. The map now refreshes when a filter swaps equally sized items.
+- Added a live breakdown of the selected cleanup categories, separate from the total found. The Recycle Bin remains unchecked by default.
+- Kept the scan, deletion and uninstall rules unchanged.
+
 ## 1.0.1 (2026-12-30)
 
 A new look, and a faster app.

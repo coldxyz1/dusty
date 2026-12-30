@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 /// Beyond this many, blocks get too small to mean anything. The rest share one.
 const MOST: usize = 160;
-const GAP: f32 = 4.0;
+const GAP: f32 = 6.0;
 // Windows' own durations: things arrive in 250 ms and leave faster.
 const MOVE: f64 = 0.25;
 const LEAVE: f64 = 0.167;
@@ -76,6 +76,8 @@ pub fn layout(sizes: &[f64], area: Rect) -> Vec<Rect> {
 }
 
 struct Block {
+    slot: usize,
+    bytes: u64,
     from: Rect,
     to: Rect,
     since: f64,
@@ -130,7 +132,7 @@ impl Blocks {
         let (well, response) = ui.allocate_exact_size(ui.available_size(), Sense::CLICK | Sense::HOVER);
         let painter = ui.painter_at(well);
         painter.rect_filled(well, CornerRadius::same(14), p.well);
-        let area = well.shrink(6.0);
+        let area = well.shrink(4.0);
         let time = ui.input(|i| i.time);
         self.arrange(shown, area, time, dust.still, p.dust);
         dust.sweep(ui.ctx(), area, response.hover_pos());
@@ -187,7 +189,13 @@ impl Blocks {
     fn arrange(&mut self, shown: &Shown, area: Rect, time: f64, still: bool, dust: Color32) {
         let bytes = shown.order.iter().map(|&i| shown.items[i].size).sum::<u64>();
         let shape = (shown.order.len(), bytes, area);
-        if self.shape == Some(shape) {
+        // Equal totals can belong to different files after a search or a rescan.
+        if self.shape == Some(shape)
+            && shown.order.iter().take(MOST).enumerate().all(|(slot, &i)| {
+                let item = &shown.items[i];
+                self.placed.get(&item.path).is_some_and(|b| b.slot == slot && b.bytes == item.size)
+            })
+        {
             return;
         }
         let resized = self.shape.is_some_and(|s| s.2 != area);
@@ -206,13 +214,14 @@ impl Blocks {
             (item.path.clone(), theme::paint(item.kind).lerp_to_gamma(dust, age(item.idle_days(shown.now)) * 0.8))
         });
         let keys = keys.chain((rest > 0.0).then(|| (rest_key(), Color32::TRANSPARENT)));
-        for ((key, colour), to) in keys.zip(places) {
+        for (slot, ((key, colour), to)) in keys.zip(places).enumerate() {
+            let bytes = blocks.get(slot).map_or(0, |&i| shown.items[i].size);
             let from = match self.placed.remove(&key) {
                 _ if still || resized => to,
                 Some(old) => old.at(time),
                 None => Rect::from_center_size(to.center(), to.size() * 0.6),
             };
-            placed.insert(key, Block { from, to, since: time, colour });
+            placed.insert(key, Block { slot, bytes, from, to, since: time, colour });
         }
         if !still && !resized {
             self.leaving.extend(self.placed.drain().map(|(_, b)| (b.at(time), b.colour, time)));
@@ -242,39 +251,61 @@ impl Blocks {
         // Picking something wipes it clean.
         let wiped = ui.ctx().animate_bool_with_time(id, on, 0.25);
         let depth = age(days) * (1.0 - wiped);
-        let colour = theme::paint(item.kind).lerp_to_gamma(p.dust, depth * 0.45);
+        let colour = theme::paint(item.kind).lerp_to_gamma(p.dust, depth * 0.21);
         painter.rect_filled(rect, round(rect), colour);
         if rect.width() > 14.0 && rect.height() > 14.0 {
-            dust.cover(painter, area, rect.shrink(1.0), depth * 0.75, p.dust);
+            dust.cover(painter, area, rect.shrink(1.0), depth * 0.54, p.dust);
         }
         if on {
-            painter.rect_stroke(rect, round(rect), Stroke::new(4.0, p.ink), StrokeKind::Inside);
-        } else if lit {
             painter.rect_stroke(rect, round(rect), Stroke::new(2.5, p.ink), StrokeKind::Inside);
+        } else if lit {
+            painter.rect_stroke(rect, round(rect), Stroke::new(1.5, p.ink), StrokeKind::Inside);
         }
 
-        let inner = rect.shrink2(vec2(11.0, 9.0).min(rect.size() * 0.14));
+        let wide = rect.width() > 185. && rect.height() > 125.;
+        if wide {
+            let origin = rect.right_bottom() + vec2(18., 12.);
+            let radius = rect.height().min(rect.width()) * 0.68;
+            let clip = painter.with_clip_rect(painter.clip_rect().intersect(rect.shrink(3.)));
+            for i in 0..5 {
+                clip.circle_stroke(
+                    origin,
+                    radius * (1. - i as f32 * 0.125),
+                    Stroke::new(1.3, PRINT.gamma_multiply(0.10)),
+                );
+            }
+        }
+        let pad = if wide { vec2(16., 15.) } else { vec2(10., 9.) };
+        let inner = rect.shrink2(pad.min(rect.size() * 0.14));
         let big = (rect.width() / 7.5).min(rect.height() / 3.4).clamp(13.0, 40.0);
         let small = (big * 0.55).clamp(13.0, 20.0);
-        let name = Rect::from_min_max(inner.min, pos2(inner.right() - if on { 26.0 } else { 0.0 }, inner.bottom()));
+        let mut name = Rect::from_min_max(inner.min, pos2(inner.right() - if on { 26.0 } else { 0.0 }, inner.bottom()));
+        if wide {
+            let c = inner.min + vec2(14., 14.);
+            painter.rect_filled(Rect::from_center_size(c, vec2(28., 28.)), 8, Color32::from_white_alpha(74));
+            crate::art::icon(painter, c, item.kind.into(), PRINT, 0.87);
+            name.min += vec2(36., (28. - small * 1.2) / 2.);
+        }
         if inner.width() > 38.0 && inner.height() > 15.0 {
-            fit(painter, &item.name, name, theme::bold(small), PRINT);
+            fit(painter, &item.name, name, theme::bold(small.min(18.)), PRINT);
         }
         if inner.height() > small + big + 5.0 && inner.width() > 46.0 {
-            let size = painter.layout_no_wrap(shown.lang.size(item.size), theme::black(big), PRINT);
+            let size = painter.layout_no_wrap(shown.lang.size(item.size), theme::bold(big), PRINT);
             if size.size().x <= inner.width() {
                 let at = Align2::LEFT_BOTTOM.anchor_size(inner.left_bottom() + vec2(0.0, big * 0.12), size.size());
                 painter.galley(at.min, size, PRINT);
                 let ago = painter.layout_no_wrap(shown.lang.ago(days), theme::text(small.min(16.0)), PRINT);
                 let ago_at = at.left_top() - vec2(0.0, ago.size().y - big * 0.08);
-                if ago.size().x <= inner.width() && ago_at.y > inner.top() + small * 1.3 {
+                if ago.size().x <= inner.width()
+                    && ago_at.y > inner.top() + (small * 1.3).max(if wide { 31. } else { 0. })
+                {
                     painter.galley(ago_at, ago, PRINT);
                 }
             }
         }
         if wiped > 0.0 && rect.width() > 30.0 && rect.height() > 30.0 {
-            let centre = pos2(rect.right() - 18.0, rect.top() + 18.0);
-            badge(painter, centre, 10.0 * arrive(wiped), p);
+            let centre = pos2(rect.right() - 18.0, rect.top() + if wide { 29. } else { 18. });
+            badge(painter, centre, 10.0 * arrive(wiped));
         }
     }
 }
@@ -284,14 +315,14 @@ fn rest_key() -> PathBuf {
 }
 
 fn round(rect: Rect) -> CornerRadius {
-    CornerRadius::same((rect.width().min(rect.height()) / 5.0).clamp(1.0, 9.0) as u8)
+    CornerRadius::same((rect.width().min(rect.height()) / 5.0).clamp(1.0, 12.0) as u8)
 }
 
-fn badge(painter: &Painter, c: Pos2, r: f32, p: &Palette) {
-    painter.circle_filled(c, r, p.lamp);
+fn badge(painter: &Painter, c: Pos2, r: f32) {
+    painter.circle_filled(c, r, PRINT);
     let s = r / 10.0;
     let points = vec![c + vec2(-4.2, 0.4) * s, c + vec2(-1.2, 3.4) * s, c + vec2(4.4, -3.2) * s];
-    painter.line(points, Stroke::new(2.2 * s, p.on_lamp));
+    painter.line(points, Stroke::new(2.2 * s, Color32::WHITE));
 }
 
 /// Writes text from the top left, cut to the width there is.
@@ -305,6 +336,20 @@ pub fn fit(painter: &Painter, text: &str, rect: Rect, font: FontId, colour: Colo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_total_different_results_replace_the_map() {
+        let mut items = crate::demo::items();
+        items[1].size = items[0].size;
+        let mut map = Blocks::default();
+        for index in [0, 1] {
+            let shown =
+                Shown { items: &items, order: &[index], selected: &|_| false, hinted: None, now: 0, lang: Lang::En };
+            map.arrange(&shown, area(), 0., true, Color32::WHITE);
+            assert!(map.place_of(&items[index].path).is_some());
+            assert!(map.place_of(&items[1 - index].path).is_none());
+        }
+    }
 
     fn area() -> Rect {
         Rect::from_min_size(pos2(10.0, 20.0), vec2(800.0, 420.0))

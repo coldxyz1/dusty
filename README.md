@@ -12,9 +12,13 @@ Dusty finds the big games and files you haven't touched in ages, and helps you r
 
 ## How it works
 
+Choose drives or add a folder, then select **Scan storage**. If Dusty opens with your previous results, select **Look again** to change where it looks.
+
+![Choosing drives on the start screen](docs/start.png)
+
 Every block is a game, program or file, as large as the space it takes. The longer you haven't used it, the more dust it has gathered. Two sliders decide what counts as big and what counts as forgotten.
 
-Click what you want gone, then choose **Remove**:
+The ring above the map shows how much space each category takes in the filtered results. Select a block or its row, then choose **Review removal…** to see how each item will be handled.
 
 - **Files and loose folders** go to the Recycle Bin. If something is too big for the bin, Dusty says so and asks again before deleting it for good.
 - **Installed games and programs** are never just deleted. Dusty opens Steam's uninstall window, the program's own uninstaller, or the launcher it came from.
@@ -23,7 +27,9 @@ The space comes back when you empty the Recycle Bin, which you can do from the a
 
 **Quick clean** clears leftovers that programs rebuild by themselves: temporary files, browser and shader caches, developer package caches, crash reports and the Recycle Bin.
 
-![Quick clean, with a bar behind each row that shows how much is in it](docs/clean.png)
+Use the summary ring to compare selected categories. **Total found** includes unchecked categories. Choose **Review cleanup…** to check the list before confirming permanent deletion.
+
+![Quick clean with six categories and a ring showing the selected total](docs/clean.png)
 
 ## How it knows when you last used something
 
@@ -58,7 +64,7 @@ Turn off **Animation effects** in Windows (Settings, Accessibility, Visual effec
 The `.exe` isn't signed, so SmartScreen may say "Windows protected your PC" the first time. Choose **More info**, then **Run anyway**. To check your download, compare it with `SHA256SUMS.txt` in the release:
 
 ```powershell
-Get-FileHash .\dusty-1.0.1-windows-x64.exe
+Get-FileHash .\dusty-1.1.0-windows-x64.exe
 ```
 
 ## Build it yourself

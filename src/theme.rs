@@ -29,36 +29,36 @@ pub struct Palette {
 }
 
 /// Printed on blocks, in both themes.
-pub const PRINT: Color32 = Color32::from_rgb(0x10, 0x22, 0x20);
+pub const PRINT: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x2b);
 
 pub const DARK: Palette = Palette {
-    room: Color32::from_rgb(0x12, 0x33, 0x30),
-    well: Color32::from_rgb(0x0C, 0x26, 0x24),
-    panel: Color32::from_rgb(0x1B, 0x44, 0x40),
-    ink: Color32::from_rgb(0xF2, 0xF4, 0xE8),
-    quiet: Color32::from_rgb(0xA9, 0xC4, 0xBB),
-    line: Color32::from_rgb(0x2F, 0x5F, 0x59),
-    lamp: Color32::from_rgb(0xFF, 0xCB, 0x3D),
-    on_lamp: Color32::from_rgb(0x2B, 0x20, 0x04),
-    glow: Color32::from_rgb(0xFF, 0xCB, 0x3D),
-    danger: Color32::from_rgb(0xFF, 0x7D, 0x66),
-    on_danger: Color32::from_rgb(0x33, 0x0C, 0x05),
-    dust: Color32::from_rgb(0xCF, 0xCC, 0xBE),
+    room: Color32::from_rgb(0x10, 0x11, 0x16),
+    well: Color32::from_rgb(0x1b, 0x1d, 0x25),
+    panel: Color32::from_rgb(0x22, 0x25, 0x2e),
+    ink: Color32::from_rgb(0xf6, 0xf6, 0xfc),
+    quiet: Color32::from_rgb(0xae, 0xb3, 0xc5),
+    line: Color32::from_rgb(0x35, 0x38, 0x46),
+    lamp: Color32::from_rgb(0xff, 0xa4, 0x78),
+    on_lamp: Color32::from_rgb(0x30, 0x19, 0x0e),
+    glow: Color32::from_rgb(0xff, 0xa4, 0x78),
+    danger: Color32::from_rgb(0xff, 0x79, 0x7d),
+    on_danger: Color32::from_rgb(0x30, 0x06, 0x09),
+    dust: Color32::from_rgb(0xe3, 0xde, 0xec),
 };
 
 pub const LIGHT: Palette = Palette {
-    room: Color32::from_rgb(0xCF, 0xE3, 0xDA),
-    well: Color32::from_rgb(0xB4, 0xD0, 0xC5),
-    panel: Color32::from_rgb(0xF1, 0xF8, 0xF4),
-    ink: Color32::from_rgb(0x10, 0x30, 0x2C),
-    quiet: Color32::from_rgb(0x3E, 0x62, 0x5B),
-    line: Color32::from_rgb(0x9A, 0xBD, 0xB1),
-    lamp: Color32::from_rgb(0xFF, 0xC5, 0x2B),
-    on_lamp: Color32::from_rgb(0x2B, 0x20, 0x04),
-    glow: Color32::from_rgb(0x10, 0x30, 0x2C),
-    danger: Color32::from_rgb(0xC2, 0x3B, 0x22),
-    on_danger: Color32::WHITE,
-    dust: Color32::from_rgb(0xE6, 0xE4, 0xDA),
+    room: Color32::from_rgb(0xf5, 0xf6, 0xfa),
+    well: Color32::from_rgb(0xe9, 0xeb, 0xf2),
+    panel: Color32::from_rgb(0xff, 0xff, 0xff),
+    ink: Color32::from_rgb(0x19, 0x1b, 0x27),
+    quiet: Color32::from_rgb(0x56, 0x5e, 0x73),
+    line: Color32::from_rgb(0xdb, 0xdf, 0xe9),
+    lamp: Color32::from_rgb(0xb9, 0x40, 0x16),
+    on_lamp: Color32::from_rgb(0xff, 0xff, 0xff),
+    glow: Color32::from_rgb(0xae, 0x36, 0x12),
+    danger: Color32::from_rgb(0xc1, 0x2b, 0x3b),
+    on_danger: Color32::from_rgb(0xff, 0xff, 0xff),
+    dust: Color32::from_rgb(0xec, 0xe7, 0xef),
 };
 
 impl Palette {
@@ -70,11 +70,11 @@ impl Palette {
 /// What a block is made of.
 pub fn paint(kind: Kind) -> Color32 {
     match kind {
-        Kind::Game => Color32::from_rgb(0xFF, 0x7F, 0x4F),
-        Kind::App => Color32::from_rgb(0x55, 0xB7, 0xFF),
-        Kind::Video => Color32::from_rgb(0xC3, 0x93, 0xFF),
-        Kind::Archive => Color32::from_rgb(0x5C, 0xD6, 0x8D),
-        Kind::Other => Color32::from_rgb(0xF5, 0x8F, 0xBE),
+        Kind::Game => Color32::from_rgb(0xff, 0xaa, 0x7f),
+        Kind::App => Color32::from_rgb(0x87, 0xc6, 0xff),
+        Kind::Video => Color32::from_rgb(0xbc, 0xa6, 0xff),
+        Kind::Archive => Color32::from_rgb(0x67, 0xdb, 0xbf),
+        Kind::Other => Color32::from_rgb(0xf5, 0x98, 0xbd),
     }
 }
 
@@ -119,6 +119,7 @@ pub fn install(ctx: &egui::Context) {
         s.spacing.icon_width = 18.0;
         s.spacing.icon_width_inner = 10.0;
         s.spacing.scroll = egui::style::ScrollStyle::solid();
+        s.spacing.scroll.bar_width = 5.0;
         s.interaction.selectable_labels = false;
     });
 }
@@ -127,7 +128,7 @@ fn visuals(p: &Palette, base: Visuals) -> Visuals {
     let mut v = base;
     v.panel_fill = p.room;
     v.window_fill = p.panel;
-    v.window_stroke = Stroke::NONE;
+    v.window_stroke = Stroke::new(1.0, p.line);
     v.window_corner_radius = CornerRadius::same(14);
     v.menu_corner_radius = CornerRadius::same(8);
     v.window_shadow = Shadow { offset: [0, 18], blur: 50, spread: 0, color: Color32::from_black_alpha(110) };
@@ -141,14 +142,14 @@ fn visuals(p: &Palette, base: Visuals) -> Visuals {
     let w = &mut v.widgets;
     for (state, fill, stroke, ink) in [
         (&mut w.noninteractive, p.panel, p.line, p.ink),
-        (&mut w.inactive, p.panel, p.panel, p.ink),
+        (&mut w.inactive, p.panel, p.line, p.ink),
         (&mut w.hovered, p.panel, p.lamp, p.ink),
         (&mut w.active, p.line, p.lamp, p.ink),
         (&mut w.open, p.panel, p.lamp, p.ink),
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
-        state.bg_stroke = Stroke::new(1.5, stroke);
+        state.bg_stroke = Stroke::new(1.0, stroke);
         state.fg_stroke = Stroke::new(1.5, ink);
         state.corner_radius = CornerRadius::same(9);
         state.expansion = 0.0;
@@ -158,7 +159,7 @@ fn visuals(p: &Palette, base: Visuals) -> Visuals {
 
 /// The one button in view that does the main thing.
 pub fn primary<'a>(p: &Palette, label: impl Into<String>) -> egui::Button<'a> {
-    egui::Button::new(egui::RichText::new(label.into()).font(black(17.0)).color(p.on_lamp))
+    egui::Button::new(egui::RichText::new(label.into()).font(bold(16.0)).color(p.on_lamp))
         .fill(p.lamp)
         .stroke(Stroke::NONE)
         .corner_radius(11)

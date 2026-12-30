@@ -1,12 +1,18 @@
-A new look, and a faster app.
+**[Download Dusty 1.1.0 for Windows x64](https://github.com/coldxyz1/dusty/releases/download/v1.1.0/dusty-1.1.0-windows-x64.exe)**
 
-- **Blocks under dust.** Everything found is a block as large as the space it takes. The longer it went unused, the more dust is on it.
-- **Two sliders** set how big and how forgotten, and the blocks slide into place as you move them.
-- **No waiting.** Dusty opens with the results of your last scan and checks for changes in the background.
-- **Faster repeat scans.** About a third less time in tests on a 4-core Windows machine.
+Pick a drive, see which categories take up space and review exactly what you selected. This release brings new light and dark themes to both the English and Hungarian interfaces.
 
-**Download `dusty-1.0.1-windows-x64.exe` and run it.** There's nothing to install. It works on Windows 10 and 11, 64-bit.
+- **Disk map** shows the size of each category in the current results. Matching icons connect blocks with their rows in the list.
+- **Quick clean** shows your selection separately from the total found. The Recycle Bin starts unchecked.
+- **Review removal** groups files headed for the Recycle Bin separately from installed software.
+- Changing filters now refreshes the map even when two sets of results have the same size and item count.
 
-The app isn't signed, so Windows may show "Windows protected your PC" the first time. Choose **More info**, then **Run anyway**.
+![Dusty disk map](https://raw.githubusercontent.com/coldxyz1/dusty/v1.1.0/docs/find.png)
 
-*Magyarul: új külső és gyorsabb működés. Töltsd le és indítsd el, telepíteni nem kell. Ha a Windows figyelmeztet, válaszd a **További információ**, majd a **Futtatás mindenképpen** lehetőséget.*
+Run the portable EXE on Windows 10 or 11. This build is unsigned. The SHA-256 checksum is included in the release. You can try it on sample data with `--demo`.
+
+### Magyarul
+
+Új kezdőképernyő, világos és sötét téma, ikonokkal jelölt tárhelytérkép és átláthatóbb megerősítő ablakok. A gyors takarítás külön mutatja az összes talált adat és a kijelölt kategóriák méretét. A Lomtár alapból nincs kijelölve.
+
+A [Windows x64-es alkalmazás](https://github.com/coldxyz1/dusty/releases/download/v1.1.0/dusty-1.1.0-windows-x64.exe) telepítés nélkül fut. A kiadás nincs digitálisan aláírva. A letöltést a mellékelt SHA256SUMS.txt fájllal ellenőrizheted.

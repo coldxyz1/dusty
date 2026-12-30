@@ -506,11 +506,12 @@ impl Dusty {
         let modal = Modal::new(egui::Id::unique("dialog")).frame(
             egui::Frame::new()
                 .fill(p.panel)
-                .corner_radius(16)
+                .corner_radius(18)
+                .stroke(egui::Stroke::new(1., p.line))
                 .inner_margin(26)
                 .shadow(ctx.global_style().visuals.window_shadow),
         );
-        let title = |ui: &mut Ui, s: String| ui.label(RichText::new(s).font(theme::black(22.0)));
+        let title = |ui: &mut Ui, s: String| ui.label(RichText::new(s).font(theme::bold(24.0)));
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         match dialog {
             Dialog::Confirm => {
@@ -521,8 +522,8 @@ impl Dusty {
                 modal.show(ctx, |ui| {
                     ui.set_width(540.0);
                     title(ui, match l {
-                        Lang::En => format!("Remove {} and get back {}?", l.things(picked.len()), l.size(total)),
-                        Lang::Hu => format!("Eltávolítasz {} elemet, és visszakapsz {} helyet?", picked.len(), l.size(total)),
+                        Lang::En => format!("Review removal  ·  {}  /  {}", l.things(picked.len()), l.size(total)),
+                        Lang::Hu => format!("Eltávolítás  ·  {} elem  /  {}", picked.len(), l.size(total)),
                     });
                     ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                         if !files.is_empty() {
@@ -621,6 +622,10 @@ impl Dusty {
                     ui.add_space(4.0);
                     for s in &spots {
                         ui.horizontal(|ui| {
+                            let (mark, color) = crate::art::category(*s);
+                            let (area, _) = ui.allocate_exact_size(vec2(26., 26.), egui::Sense::hover());
+                            ui.painter().rect_filled(area, 7, color.gamma_multiply(0.18));
+                            crate::art::icon(ui.painter(), area.center(), mark, p.ink, 0.78);
                             ui.label(RichText::new(l.spot(*s).0).font(theme::bold(15.0)));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(l.size(self.spots.get(s).copied().unwrap_or(0)));
@@ -783,7 +788,9 @@ impl eframe::App for Dusty {
             .frame(egui::Frame::new().fill(p.room).inner_margin(Margin { left: 22, right: 22, top: 14, bottom: 14 }))
             .show(ui, |ui| {
                 self.header(ui);
-                ui.add_space(8.0);
+                let top = ui.available_rect_before_wrap();
+                ui.painter().hline(top.x_range().expand(22.), top.top() + 4., egui::Stroke::new(1., p.line));
+                ui.add_space(20.);
                 // A view that has just been opened settles into place.
                 let t = if self.dust.still { 1.0 } else { ((time - self.view_since) / 0.2).clamp(0.0, 1.0) as f32 };
                 let mut rest = ui.available_rect_before_wrap();
@@ -792,7 +799,7 @@ impl eframe::App for Dusty {
                     ctx.request_repaint();
                 }
                 ui.scope_builder(UiBuilder::new().max_rect(rest), |ui| {
-                    ui.set_opacity(t);
+                    ui.set_opacity(t * t * (3. - 2. * t));
                     match self.view {
                         View::Find => self.find_view(ui),
                         View::Clean => self.clean_view(ui),
